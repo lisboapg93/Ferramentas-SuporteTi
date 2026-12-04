@@ -372,6 +372,248 @@ function Corrigir-Registro {
     Escrever-Log "Registro: removeu $removidos entrada(s) quebrada(s); backup em $backup"
 }
 
+# ---------- Serviços travados ----------
+
+# Para (se preciso) e inicia um serviço. Devolve true se ele voltou a rodar.
+function Reiniciar-Servico([string]$nome) {
+    $s = Get-Service $nome -ErrorAction SilentlyContinue
+    if (-not $s) { Aviso "O serviço $nome não existe neste PC."; return $false }
+    try {
+        if ($s.Status -ne 'Stopped') { Stop-Service $nome -Force -ErrorAction Stop }
+        Start-Service $nome -ErrorAction Stop
+    } catch {}
+    return ((Get-Service $nome).Status -eq 'Running')
+}
+
+# Zera o cache do Windows Update: para os serviços, renomeia SoftwareDistribution e catroot2
+# (o Windows recria as pastas vazias) e sobe os serviços de novo. As pastas antigas ficam como .old-DATA.
+function Reset-WindowsUpdate {
+    $servicos = 'wuauserv', 'bits', 'cryptsvc'
+    $pastas = "$env:windir\SoftwareDistribution", "$env:windir\System32\catroot2"
+    $sufixo = '{0:yyyyMMdd-HHmmss}' -f (Get-Date)
+    Iniciar-Etapas 4
+    Etapa 'Parando os serviços do Windows Update...'
+    foreach ($s in $servicos + 'msiserver') { Stop-Service $s -Force -ErrorAction SilentlyContinue }
+    Etapa 'Renomeando o cache de atualizações...'
+    foreach ($p in $pastas) {
+        if (-not (Test-Path $p)) { continue }
+        $novo = '{0}.old-{1}' -f (Split-Path $p -Leaf), $sufixo
+        $feito = $false
+        # O Windows às vezes religa um serviço sozinho; para de novo e tenta mais uma vez.
+        for ($t = 0; $t -lt 2 -and -not $feito; $t++) {
+            try { Rename-Item $p $novo -ErrorAction Stop; $feito = $true }
+            catch { foreach ($s in $servicos) { Stop-Service $s -Force -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 2 }
+        }
+        if ($feito) { Ok "Renomeado: $p" } else { Erro "Não foi possível renomear $p (arquivo em uso)." }
+    }
+    Etapa 'Iniciando os serviços...'
+    foreach ($s in $servicos) { Start-Service $s -ErrorAction SilentlyContinue }
+    Etapa 'Conferindo...'
+    $parados = @($servicos | Where-Object { (Get-Service $_).Status -ne 'Running' })
+    if ($parados.Count) { Erro "Não voltaram: $($parados -join ', '). Verifique em services.msc." }
+    else { Ok 'Windows Update zerado. Use "Procurar atualizações do Windows" para baixar de novo.' }
+    Write-Host 'As pastas .old podem ser apagadas depois que as atualizações voltarem a funcionar.'
+    Escrever-Log "Reset do Windows Update (pastas antigas: *.old-$sufixo)"
+}
+
+function Reiniciar-Servicos {
+    Titulo 'Reiniciar serviços travados'
+    Write-Host '  [1] Impressão (Spooler)'
+    Write-Host '  [2] Windows Update (zera o cache de atualizações)'
+    Write-Host '  [3] Pesquisa do Windows (menu Iniciar não encontra nada)'
+    Write-Host '  [0] Voltar'
+    $op = "$(Read-Host 'Escolha')".Trim()
+    switch ($op) {
+        '1' {
+            Iniciar-Etapas 1
+            Etapa 'Reiniciando o serviço de impressão...'
+            if (Reiniciar-Servico 'Spooler') { Ok 'Serviço de impressão reiniciado.' }
+            else { Erro 'O serviço de impressão não voltou. Tente "Limpar fila de impressão travada".' }
+            Escrever-Log 'Reiniciou o Spooler'
+        }
+        '2' {
+            Aviso 'Para o Windows Update e apaga o cache de atualizações baixadas (o histórico é mantido).'
+            if (Confirmar 'Continuar?') { Reset-WindowsUpdate }
+        }
+        '3' {
+            Iniciar-Etapas 2
+            Etapa 'Reiniciando o serviço de pesquisa...'
+            $ok = Reiniciar-Servico 'WSearch'
+            Etapa 'Reabrindo a pesquisa do menu Iniciar...'
+            Get-Process SearchHost, SearchApp, SearchUI -ErrorAction SilentlyContinue | Stop-Process -Force
+            if ($ok) { Ok 'Pesquisa do Windows reiniciada. A indexação pode levar alguns minutos para voltar.' }
+            else { Erro 'O serviço de pesquisa (WSearch) não voltou. Verifique em services.msc.' }
+            Escrever-Log 'Reiniciou a Pesquisa do Windows'
+        }
+    }
+}
+
+# ---------- Programas que abrem com o Windows ----------
+# Desativa do mesmo jeito que o Gerenciador de Tarefas (chaves StartupApproved): nada é apagado.
+
+$ChaveAprovados = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+
+# O primeiro byte do valor em StartupApproved é ímpar quando o item foi desativado.
+function Item-Desativado([string]$chaveAprovados, [string]$nome) {
+    $k = Get-Item -LiteralPath $chaveAprovados -ErrorAction SilentlyContinue
+    if (-not $k) { return $false }
+    $v = $k.GetValue($nome)
+    return ($v -is [byte[]] -and $v.Length -gt 0 -and ($v[0] -band 1))
+}
+
+function Definir-ItemInicializacao([string]$chaveAprovados, [string]$nome, [bool]$ativar) {
+    if (-not (Test-Path -LiteralPath $chaveAprovados)) { New-Item -Path $chaveAprovados -Force | Out-Null }
+    $bytes = New-Object byte[] 12
+    $bytes[0] = if ($ativar) { 2 } else { 3 }
+    if (-not $ativar) { [BitConverter]::GetBytes((Get-Date).ToFileTime()).CopyTo($bytes, 4) }
+    New-ItemProperty -LiteralPath $chaveAprovados -Name $nome -PropertyType Binary -Value $bytes -Force | Out-Null
+}
+
+function Listar-Inicializacao($usuario) {
+    $itens = New-Object System.Collections.Generic.List[object]
+    $run = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+    $hku = if ($usuario -and $usuario.Sid) { "Registry::HKEY_USERS\$($usuario.Sid)" } else { $null }
+
+    # Registro (Run)
+    $fontes = @(
+        @{ Origem = 'todos os usuários'; Chave = "HKLM:\$run"; Aprov = "HKLM:\$ChaveAprovados\Run" },
+        @{ Origem = 'todos os usuários'; Chave = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; Aprov = "HKLM:\$ChaveAprovados\Run32" }
+    )
+    if ($hku) { $fontes += @{ Origem = 'usuário logado'; Chave = "$hku\$run"; Aprov = "$hku\$ChaveAprovados\Run" } }
+    foreach ($f in $fontes) {
+        $k = Get-Item -LiteralPath $f.Chave -ErrorAction SilentlyContinue
+        if (-not $k) { continue }
+        foreach ($nome in $k.GetValueNames()) {
+            if (-not $nome) { continue }
+            $itens.Add([pscustomobject]@{ Origem = $f.Origem; Nome = $nome; Comando = [string]$k.GetValue($nome); Aprov = $f.Aprov; Tarefa = $null })
+        }
+    }
+
+    # Pastas "Inicializar"
+    $pastas = @(@{ Origem = 'todos os usuários'; Pasta = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp"; Aprov = "HKLM:\$ChaveAprovados\StartupFolder" })
+    if ($hku -and $usuario.Perfil) {
+        $pastas += @{ Origem = 'usuário logado'; Pasta = (Join-Path $usuario.Perfil 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'); Aprov = "$hku\$ChaveAprovados\StartupFolder" }
+    }
+    foreach ($p in $pastas) {
+        Get-ChildItem -LiteralPath $p.Pasta -File -ErrorAction SilentlyContinue | Where-Object Name -ne 'desktop.ini' | ForEach-Object {
+            $itens.Add([pscustomobject]@{ Origem = $p.Origem; Nome = $_.Name; Comando = $_.FullName; Aprov = $p.Aprov; Tarefa = $null })
+        }
+    }
+
+    # Tarefas agendadas que rodam no logon (fora as do próprio Windows)
+    Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
+        $_.TaskPath -notlike '\Microsoft\*' -and
+        ($_.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' })
+    } | ForEach-Object {
+        $acao = $_.Actions | Select-Object -First 1
+        $itens.Add([pscustomobject]@{ Origem = 'tarefa agendada'; Nome = $_.TaskName; Comando = ("$($acao.Execute) $($acao.Arguments)").Trim(); Aprov = $null; Tarefa = $_ })
+    }
+    return , $itens
+}
+
+function Item-Ativo($item) {
+    if ($item.Tarefa) {
+        $t = Get-ScheduledTask -TaskName $item.Tarefa.TaskName -TaskPath $item.Tarefa.TaskPath -ErrorAction SilentlyContinue
+        return ($t -and $t.State -ne 'Disabled')
+    }
+    return -not (Item-Desativado $item.Aprov $item.Nome)
+}
+
+function Programas-Inicializacao {
+    Titulo 'Programas que abrem com o Windows'
+    $usuario = Obter-UsuarioLogado
+    if (-not ($usuario -and $usuario.Sid)) { Aviso 'Nenhum usuário logado encontrado; mostrando só os itens de todos os usuários.' }
+    while ($true) {
+        Iniciar-Etapas 1
+        Etapa 'Lendo os programas de inicialização...'
+        $itens = Listar-Inicializacao $usuario
+        Limpar-Linha
+        if ($itens.Count -eq 0) { Ok 'Nenhum programa configurado para abrir com o Windows.'; break }
+        Write-Host ''
+        for ($n = 0; $n -lt $itens.Count; $n++) {
+            $i = $itens[$n]
+            $ativo = Item-Ativo $i
+            $cmd = $i.Comando
+            if ($cmd.Length -gt 70) { $cmd = $cmd.Substring(0, 67) + '...' }
+            Write-Host (' {0,2}. {1,-10} {2}  ({3})' -f ($n + 1), $(if ($ativo) { 'ativo' } else { 'DESATIVADO' }), $i.Nome, $i.Origem) -ForegroundColor $(if ($ativo) { 'Gray' } else { 'DarkGray' })
+            Write-Host "                 $cmd" -ForegroundColor DarkGray
+        }
+        Write-Host ''
+        Write-Host 'Nada é apagado: o item só deixa de abrir com o Windows e pode ser reativado aqui.'
+        $op = "$(Read-Host 'Número para desativar/reativar (Enter volta ao menu)')".Trim()
+        if (-not $op) { break }
+        $idx = 0
+        if (-not [int]::TryParse($op, [ref]$idx) -or $idx -lt 1 -or $idx -gt $itens.Count) { Aviso 'Número inválido.'; continue }
+        $i = $itens[$idx - 1]
+        $ativar = -not (Item-Ativo $i)
+        try {
+            if ($i.Tarefa) {
+                if ($ativar) { Enable-ScheduledTask -InputObject $i.Tarefa -ErrorAction Stop | Out-Null }
+                else { Disable-ScheduledTask -InputObject $i.Tarefa -ErrorAction Stop | Out-Null }
+            } else {
+                Definir-ItemInicializacao $i.Aprov $i.Nome $ativar
+            }
+            $acao = if ($ativar) { 'reativado' } else { 'desativado' }
+            Ok "$($i.Nome): $acao."
+            Escrever-Log "Inicialização: $($i.Nome) ($($i.Origem)) $acao"
+        } catch {
+            Erro "Não foi possível alterar $($i.Nome): $($_.Exception.Message)"
+        }
+    }
+}
+
+# ---------- Data e hora ----------
+
+# Diferença em segundos entre o relógio do PC e o servidor de horário; $null se ele não respondeu.
+function Diferenca-Horario([string]$servidor = 'time.windows.com') {
+    $saida = w32tm /stripchart /computer:$servidor /samples:1 /dataonly 2>&1
+    $m = [regex]::Match(($saida -join ' '), '([+-]\d+[.,]\d+)s')
+    if (-not $m.Success) { return $null }
+    return [double]::Parse($m.Groups[1].Value.Replace(',', '.'), [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Sincronizar-Horario {
+    Titulo 'Sincronizar data e hora'
+    Iniciar-Etapas 4
+    Etapa 'Comparando o relógio com time.windows.com...'
+    $antes = Diferenca-Horario
+    Limpar-Linha
+    Write-Host ('  Hora do PC : {0:dd/MM/yyyy HH:mm:ss}' -f (Get-Date))
+    Write-Host ('  Fuso       : {0}' -f (Get-TimeZone).DisplayName)
+    Write-Host ('  Fonte      : {0}' -f "$(w32tm /query /source 2>$null)".Trim())
+    if ($null -ne $antes) { Write-Host ('  Diferença  : {0:N1} s' -f $antes) }
+    else { Aviso 'time.windows.com não respondeu (porta UDP 123 bloqueada?).' }
+
+    Etapa 'Ligando o serviço de horário...'
+    if ((Get-Service w32time).StartType -eq 'Disabled') { Set-Service w32time -StartupType Manual }
+    Start-Service w32time -ErrorAction SilentlyContinue
+
+    Etapa 'Sincronizando...'
+    w32tm /resync /rediscover 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain) {
+            Erro 'Não sincronizou. PC em domínio: o horário vem do controlador de domínio (verifique a rede/VPN).'
+        } elseif (Confirmar 'Não sincronizou. Configurar o PC para usar time.windows.com e tentar de novo?') {
+            w32tm /config /manualpeerlist:'time.windows.com,0x9' /syncfromflags:manual /update 2>&1 | Out-Null
+            Restart-Service w32time -Force -ErrorAction SilentlyContinue
+            w32tm /resync /rediscover 2>&1 | Out-Null
+            Escrever-Log 'Horário: configurou time.windows.com como fonte'
+        }
+    }
+
+    Etapa 'Conferindo...'
+    $depois = Diferenca-Horario
+    Limpar-Linha
+    if ($null -eq $depois) { Aviso 'Não deu para conferir o resultado com time.windows.com.' }
+    elseif ([math]::Abs($depois) -le 5) { Ok ('Relógio certo (diferença de {0:N1} s).' -f $depois) }
+    else {
+        Erro ('O relógio continua com {0:N0} s de diferença.' -f $depois)
+        Write-Host 'Diferença de horas cheias = fuso horário errado. Diferença grande = acerte a data à mão e rode de novo.'
+        if (Confirmar 'Abrir as configurações de data e hora?') { Start-Process 'ms-settings:dateandtime' }
+    }
+    Escrever-Log ('Sincronizou o horário (diferença antes: {0}; depois: {1})' -f $antes, $depois)
+}
+
 # ---------- Rede ----------
 
 function Reset-Rede {
@@ -672,6 +914,66 @@ function Monitor-Recursos {
     Escrever-Log 'Abriu o Monitor de Recursos'
 }
 
+# Eventos de um provedor no log; lista vazia se não houver nenhum (Get-WinEvent dá erro nesse caso).
+function Buscar-Eventos([string]$log, [string[]]$provedores, [int[]]$ids, [datetime]$desde) {
+    foreach ($p in $provedores) {
+        try { Get-WinEvent -FilterHashtable @{ LogName = $log; ProviderName = $p; Id = $ids; StartTime = $desde } -ErrorAction Stop }
+        catch {}
+    }
+}
+
+function Eventos-Criticos {
+    $dias = 7
+    Titulo "Eventos críticos dos últimos $dias dias"
+    $desde = (Get-Date).AddDays(-$dias)
+    $buscas = @(
+        @{ Tipo = 'Tela azul';                   Log = 'System';      Prov = 'Microsoft-Windows-WER-SystemErrorReporting'; Ids = 1001 },
+        @{ Tipo = 'Desligou sem aviso';          Log = 'System';      Prov = 'Microsoft-Windows-Kernel-Power';             Ids = 41 },
+        @{ Tipo = 'Erro de disco';               Log = 'System';      Prov = 'disk';                                       Ids = 7, 51, 153 },
+        @{ Tipo = 'Erro no sistema de arquivos'; Log = 'System';      Prov = 'Ntfs', 'Microsoft-Windows-Ntfs';             Ids = 55 },
+        @{ Tipo = 'Erro de hardware';            Log = 'System';      Prov = 'Microsoft-Windows-WHEA-Logger';              Ids = 1, 17, 18, 19, 47 },
+        @{ Tipo = 'Programa travou';             Log = 'Application'; Prov = 'Application Error';                          Ids = 1000 },
+        @{ Tipo = 'Programa não respondeu';      Log = 'Application'; Prov = 'Application Hang';                           Ids = 1002 }
+    )
+    Iniciar-Etapas $buscas.Count
+    $achados = foreach ($b in $buscas) {
+        Etapa "Procurando: $($b.Tipo)..."
+        foreach ($e in (Buscar-Eventos $b.Log $b.Prov $b.Ids $desde)) {
+            # Nos travamentos de programa o 1º campo é o nome do .exe; nos demais, a 1ª linha da mensagem.
+            $detalhe = if ($b.Log -eq 'Application' -and $e.Properties.Count) { "$($e.Properties[0].Value)" }
+                       else { ("$($e.Message)" -split "`r?`n")[0] }
+            [pscustomobject]@{ Data = $e.TimeCreated; Tipo = $b.Tipo; Detalhe = $detalhe; Mensagem = "$($e.Message)" }
+        }
+    }
+    Limpar-Linha
+    $achados = @($achados | Sort-Object Data -Descending)
+    if (-not $achados.Count) {
+        Ok "Nenhum evento crítico nos últimos $dias dias."
+        Escrever-Log 'Eventos críticos: nenhum'
+        return
+    }
+
+    Write-Host 'Resumo:'
+    $achados | Group-Object Tipo | Sort-Object Count -Descending |
+        ForEach-Object { Write-Host ('  {0,-28} {1}' -f $_.Name, $_.Count) }
+    Write-Host ''
+    Write-Host 'Mais recentes:'
+    $achados | Select-Object -First 15 | ForEach-Object {
+        $d = $_.Detalhe
+        if ($d.Length -gt 45) { $d = $d.Substring(0, 42) + '...' }
+        Write-Host ('  {0:dd/MM HH:mm}  {1,-28} {2}' -f $_.Data, $_.Tipo, $d)
+    }
+
+    $arquivo = Join-Path $PastaTI ('Eventos_{0}_{1:yyyy-MM-dd_HHmm}.txt' -f $env:COMPUTERNAME, (Get-Date))
+    $achados | ForEach-Object { "[{0:dd/MM/yyyy HH:mm:ss}] {1}`r`n{2}`r`n" -f $_.Data, $_.Tipo, $_.Mensagem } |
+        Out-File $arquivo -Encoding UTF8
+    Write-Host ''
+    Write-Host 'Leitura: tela azul ou "desligou sem aviso" repetidos = driver, memória, fonte ou bateria;'
+    Write-Host 'erro de disco = rode "Saúde do disco" e faça backup; o mesmo programa travando = atualize ou reinstale.'
+    Ok "Relatório completo salvo em $arquivo"
+    Escrever-Log "Eventos críticos: $($achados.Count) em $dias dias ($arquivo)"
+}
+
 function Dispositivos-ComErro {
     Titulo 'Dispositivos com problema'
     Iniciar-Etapas 1
@@ -906,13 +1208,17 @@ $opcoes = [ordered]@{
     '25' = @('Corrigir registro do Windows (entradas quebradas)', ${function:Corrigir-Registro})
     '26' = @('Desligar/ligar Defender e Firewall', ${function:Defender-Firewall})
     '27' = @('Criar ponto de restauração', ${function:Criar-PontoRestauracao})
+    '28' = @('Reiniciar serviços travados (impressão, Update, pesquisa)', ${function:Reiniciar-Servicos})
+    '29' = @('Programas que abrem com o Windows', ${function:Programas-Inicializacao})
+    '30' = @('Eventos críticos recentes (tela azul, desligamentos...)', ${function:Eventos-Criticos})
+    '31' = @('Sincronizar data e hora', ${function:Sincronizar-Horario})
 }
 
 $grupos = [ordered]@{
-    'MANUTENÇÃO DO SISTEMA' = '1', '2', '3', '4', '5', '6', '25', '27'
+    'MANUTENÇÃO DO SISTEMA' = '1', '2', '3', '4', '5', '6', '25', '27', '28', '29', '31'
     'REDE E INTERNET'       = '7', '8', '9', '10', '11'
     'IMPRESSÃO'             = '12', '13'
-    'DIAGNÓSTICO'           = '14', '15', '16'
+    'DIAGNÓSTICO'           = '14', '15', '16', '30'
     'DRIVERS E ATUALIZAÇÕES' = '17', '18', '19', '20'
     'MICROSOFT 365'         = '21', '22', '23'
     'SEGURANÇA'             = , '26'

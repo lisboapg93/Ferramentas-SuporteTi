@@ -16,10 +16,10 @@ $SharePointEmpresa = 'suaempresa.sharepoint.com'
 
 ## Opções
 
-- **Manutenção:** limpar temporários, Limpeza de Disco, SFC, DISM, chkdsk, saúde do disco, corrigir registro (com backup) e criar ponto de restauração.
+- **Manutenção:** limpar temporários, Limpeza de Disco, SFC, DISM, chkdsk, saúde do disco, corrigir registro (com backup), criar ponto de restauração, reiniciar serviços travados (impressão, Windows Update com reset do cache, pesquisa), programas que abrem com o Windows (desativar/reativar) e sincronizar data e hora.
 - **Rede:** reset de rede, informações de rede, teste de conectividade (roteador, internet, Microsoft 365, Teams), limpar DNS.
 - **Impressão:** destravar a fila e listar impressoras.
-- **Diagnóstico:** informações do sistema, ficha completa do hardware (salva em `.txt`) e processos que mais usam memória.
+- **Diagnóstico:** informações do sistema, ficha completa do hardware (salva em `.txt`), processos que mais usam memória e eventos críticos dos últimos 7 dias (tela azul, desligamentos, erros de disco/hardware, programas travando; salvos em `.txt`).
 - **Drivers e atualizações:** dispositivos com erro, atualizar drivers, backup de drivers e Windows Update.
 - **Microsoft 365:** vínculo com Entra ID, sincronizar Intune e limpar cache do Teams.
 - **Segurança:** ligar/desligar Defender e Firewall.
