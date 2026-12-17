@@ -1,4 +1,4 @@
-# Painel de Suporte TI — v3.1.3
+# Painel de Suporte TI — v3.2.0
 
 Menu em PowerShell com as rotinas de suporte mais comuns em PCs Windows 10/11. Tudo o que é feito fica registrado em log.
 
@@ -97,6 +97,26 @@ O backup de dados leva Área de Trabalho, Documentos, Downloads, Imagens, Vídeo
 
 Na restauração, os backups do pendrive aparecem numa lista, mesmo que o pendrive mude de letra. Para outra pasta, use **P** (janela do Windows) ou digite o caminho. Nada é apagado: arquivos mais novos no PC são mantidos.
 
+## Windows não inicia (ferramenta de emergência)
+
+Ao abrir, o painel instala a ferramenta de emergência em `C:\PainelTI\RECUPERAR.cmd`. Ela funciona na tela de recuperação do Windows, sem PowerShell:
+
+1. Na tela azul **Escolha uma opção**: Solucionar problemas > Opções avançadas > **Prompt de Comando**. Se a tela não aparecer, ligue e desligue o PC 3 vezes durante o logo do Windows.
+2. Se pedir, digite a chave de recuperação do BitLocker.
+3. Digite `C:\PainelTI\RECUPERAR`. Se não achar, tente `D:\PainelTI\RECUPERAR` (nessa tela a letra do disco muda).
+4. Comece salvando os arquivos do usuário (opção 1).
+
+| Problema | Opção |
+|---|---|
+| Erro de boot, "nenhum sistema operacional" | Reparar a inicialização |
+| Reinicia sem parar, trava em "Trabalhando nas atualizações" | Desfazer atualização pela metade |
+| Parou de iniciar depois de uma atualização | Remover atualização recente |
+| Tela azul depois de instalar um driver | Remover driver instalado recentemente |
+| Não sabe a causa | Voltar para um ponto de restauração, ou modo de segurança |
+| Arquivos corrompidos | chkdsk, SFC e DISM (o DISM precisa do pendrive de instalação do Windows) |
+
+Guarde também a pasta do painel no pendrive da TI e rode `Recuperar Windows.cmd` de lá se o disco estiver danificado ou com BitLocker sem a chave. O que for feito fica em `C:\PainelTI\recuperacao.log`.
+
 ## Cuidados
 
 - **Defender/Firewall desligados** deixam o PC exposto. A proteção volta sozinha em 60 min e o menu mostra um alerta enquanto estiver desligada.
@@ -135,4 +155,5 @@ Na restauração, os backups do pendrive aparecem numa lista, mesmo que o pendri
   - **MAIOR** (**4**.0.0): mudança que quebra o uso anterior (ex.: backups antigos deixam de ser lidos).
 - Cada versão é registrada no [CHANGELOG.md](CHANGELOG.md) e marcada no git com a tag `vX.Y.Z`.
 - Os números do menu são gerados em sequência. Para incluir uma opção, adicione-a no grupo certo em `$grupos`: a numeração se ajusta sozinha.
+- Mantenha a `VERSAO` do `Recuperar Windows.cmd` igual à `$VersaoPainel`. O `.cmd` não tem acentos de propósito: a tela de recuperação não mostra acentos direito.
 - O `.bat` lê o script como texto. Assim, funciona com política que bloqueia `.ps1` e com qualquer nome de pasta.

@@ -2,6 +2,17 @@
 
 Todas as mudanças do painel. Segue o [versionamento semântico](https://semver.org/lang/pt-BR/): `MAIOR.MENOR.CORREÇÃO`.
 
+## [3.2.0] - 2026-12-17
+
+### Adicionado
+- **Ferramenta de emergência** (`Recuperar Windows.cmd`) para quando o Windows não inicia. Roda no Prompt de Comando da tela de recuperação do Windows (sem PowerShell). Opções: salvar arquivos do usuário, destravar BitLocker, reparar a inicialização, desfazer atualização pela metade, remover atualização ou driver recente, ponto de restauração, modo de segurança, chkdsk, SFC e DISM (com o pendrive de instalação).
+- O painel instala a ferramenta sozinho em `C:\PainelTI\RECUPERAR.cmd` ao abrir (pasta protegida: usuários comuns não alteram) e tem a opção **Ferramenta de emergência** no grupo TI, com o passo a passo.
+
+### Corrigido
+- **Corrigir registro:** não acusa mais como "quebrada" uma entrada que aponta para um disco travado pelo BitLocker.
+- **Limpezas:** se a própria pasta a limpar for um atalho de pasta (junção), ela é ignorada em vez de apagar o destino.
+- **Dispositivos com erro:** o "procurar drivers no Windows Update" testa a internet antes de perguntar, como as outras opções.
+
 ## [3.1.3] - 2026-12-17
 
 ### Alterado

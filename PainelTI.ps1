@@ -21,7 +21,8 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 # Versão do painel (versionamento semântico, MAIOR.MENOR.CORREÇÃO): aparece no menu, no log e no check-up.
 #   CORREÇÃO (3.1.1): só correção de bug.  MENOR (3.2.0): opção nova ou melhoria.  MAIOR (4.0.0): mudança que quebra
 #   o uso anterior (ex.: formato de backup incompatível). Registre cada versão no CHANGELOG.md.
-$VersaoPainel = '3.1.3'
+#   Mantenha a VERSAO do "Recuperar Windows.cmd" igual a esta.
+$VersaoPainel = '3.2.0'
 
 # Ajuste aqui o endereço do SharePoint da sua empresa (usado no teste de conexão).
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
@@ -164,6 +165,9 @@ function Obter-UsuarioLogado {
 # No PS 5.1 o Get-ChildItem -Recurse entra neles: uma junção dentro do Temp apontando para Documentos
 # faria a limpeza apagar arquivos de lá, e uma junção em ciclo travaria a contagem.
 function Listar-Itens([string]$caminho, [switch]$Pastas) {
+    # A própria pasta sendo uma junção: não entra (apagaria/contaria o destino).
+    $raiz = Get-Item -LiteralPath $caminho -Force -ErrorAction SilentlyContinue
+    if (-not $raiz -or ($raiz.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
     $fila = New-Object System.Collections.Generic.Queue[string]
     $fila.Enqueue($caminho)
     while ($fila.Count) {
@@ -385,6 +389,8 @@ function Caminho-Ausente([string]$comando, [string]$perfil) {
         if ($exe -like '*\WindowsApps\*') { return $false }
         $disco = New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($exe))
         if (-not $disco.IsReady -or $disco.DriveType -ne [IO.DriveType]::Fixed) { return $false }
+        # Disco travado pelo BitLocker aparece como pronto, mas sem sistema de arquivos conhecido.
+        if ($disco.DriveFormat -notin 'NTFS', 'ReFS', 'FAT32', 'exFAT') { return $false }
         return -not (Test-Path -LiteralPath $exe)
     } catch { return $false }
 }
@@ -1275,7 +1281,11 @@ function Dispositivos-ComErro {
             }
         } | Format-Table -AutoSize | Out-Host
         Write-Host 'Dica: "Degraded" em componentes de software (ex.: Intel XTU) costuma ser inofensivo.'
-        if (Confirmar 'Procurar drivers novos no Windows Update? (5 a 30 minutos)') { if (Testar-Internet) { Atualizar-Drivers }; return }
+        if (-not $script:Automatico) {
+            Write-Host ''
+            Write-Host 'Procurar drivers novos no Windows Update?'
+            if (Confirmar-Internet '5 a 30 minutos') { Atualizar-Drivers; return }
+        }
     } else { Ok 'Nenhum dispositivo com erro.' }
     if (Confirmar 'Abrir o Gerenciador de Dispositivos?') { Start-Process devmgmt.msc }
     Escrever-Log 'Verificou dispositivos com erro'
@@ -2554,6 +2564,97 @@ function Abrir-AssistenciaRapida {
     Escrever-Log 'Abriu a Assistência Rápida'
 }
 
+
+# ---------- Ferramenta de emergência (Windows não inicia) ----------
+
+# "Recuperar Windows.cmd" (ao lado deste script) é copiado para C:\PainelTI\RECUPERAR.cmd. Na tela de
+# recuperação do Windows (Opções avançadas > Prompt de Comando) basta digitar C:\PainelTI\RECUPERAR.
+# Fica na raiz e com nome curto porque é digitado à mão, numa tela sem PowerShell.
+$PastaEmergencia = Join-Path $env:SystemDrive 'PainelTI'
+$ArquivoEmergencia = Join-Path $PastaEmergencia 'RECUPERAR.cmd'
+$LeiaMeEmergencia = @"
+FERRAMENTA DE EMERGÊNCIA DO PAINEL TI
+=====================================
+Para quando o Windows não inicia.
+
+1. Na tela azul "Escolha uma opção": Solucionar problemas > Opções avançadas > Prompt de Comando.
+   (Se o Windows não mostrar essa tela, ligue e desligue o PC 3 vezes durante o logo do Windows.)
+2. Se pedir a chave do BitLocker, digite a chave de recuperação.
+3. Digite:   C:\PainelTI\RECUPERAR
+   Se disser que não encontrou, tente:   D:\PainelTI\RECUPERAR   (a letra do disco muda nessa tela)
+4. Escolha a opção pelo número. Comece salvando os arquivos do usuário (opção 1).
+
+O que foi feito fica em C:\PainelTI\recuperacao.log.
+Instalado pelo Painel TI. Não apague esta pasta.
+"@
+
+# Pasta da ferramenta: só administradores e o sistema alteram; usuários só leem e executam
+# (senão um usuário poderia trocar o script que a TI roda como administrador na recuperação).
+function Proteger-PastaEmergencia {
+    # /T aplica também aos arquivos que já estavam lá.
+    icacls.exe $PastaEmergencia /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /T /C /Q 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+# Origem: o "Recuperar Windows.cmd" ao lado do PainelTI.ps1 (o .bat informa o caminho em $global:PainelArquivo).
+function Origem-Emergencia {
+    $script = if ($global:PainelArquivo) { $global:PainelArquivo } else { $PSCommandPath }
+    if (-not $script) { return $null }
+    $arq = Join-Path (Split-Path $script) 'Recuperar Windows.cmd'
+    if (Test-Path -LiteralPath $arq) { return $arq }
+    return $null
+}
+
+# Copia (ou atualiza) a ferramenta no PC. Roda sozinha ao abrir o painel. Devolve $true se a cópia está em dia.
+function Instalar-Emergencia {
+    try {
+        $origem = Origem-Emergencia
+        if (-not $origem) { return (Test-Path -LiteralPath $ArquivoEmergencia) }
+        if (-not (Test-Path -LiteralPath $PastaEmergencia)) { New-Item -ItemType Directory -Path $PastaEmergencia -Force -ErrorAction Stop | Out-Null }
+        # Permissões primeiro: o arquivo copiado já nasce protegido, mesmo se a pasta existia sem proteção.
+        if (-not (Proteger-PastaEmergencia)) { Escrever-Log 'Ferramenta de emergência: não consegui restringir as permissões da pasta' }
+        $igual = (Test-Path -LiteralPath $ArquivoEmergencia) -and
+            ((Get-FileHash -LiteralPath $origem).Hash -eq (Get-FileHash -LiteralPath $ArquivoEmergencia).Hash)
+        if (-not $igual) {
+            Copy-Item -LiteralPath $origem -Destination $ArquivoEmergencia -Force -ErrorAction Stop
+            Escrever-Log "Ferramenta de emergência instalada/atualizada em $ArquivoEmergencia"
+        }
+        $leiaMe = Join-Path $PastaEmergencia 'LEIA-ME.txt'
+        if (-not (Test-Path -LiteralPath $leiaMe) -or -not $igual) { Set-Content -LiteralPath $leiaMe -Value $LeiaMeEmergencia -Encoding UTF8 -ErrorAction Stop }
+        return $true
+    } catch {
+        Escrever-Log "Ferramenta de emergência: falha ao instalar ($($_.Exception.Message))"
+        return $false
+    }
+}
+
+function Ferramenta-Emergencia {
+    Titulo 'Ferramenta de emergência (Windows não inicia)'
+    $ok = Instalar-Emergencia
+    if ($ok) { Ok "Instalada neste PC: $ArquivoEmergencia" }
+    elseif (Origem-Emergencia) { Erro 'Não consegui copiar a ferramenta para este PC (veja o registro de ações).' }
+    else { Erro 'Arquivo "Recuperar Windows.cmd" não encontrado ao lado do PainelTI.ps1: copie a pasta completa do painel.' }
+    Write-Host ''
+    Write-Host 'Como usar quando o Windows não iniciar:' -ForegroundColor DarkCyan
+    Write-Host '  1. Tela azul "Escolha uma opção" > Solucionar problemas > Opções avançadas > Prompt de Comando.'
+    Write-Host '     (Se ela não aparecer, ligue e desligue o PC 3 vezes durante o logo do Windows.)'
+    Write-Host '  2. Digite  C:\PainelTI\RECUPERAR   (se não achar:  D:\PainelTI\RECUPERAR)'
+    Write-Host '  3. Comece salvando os arquivos do usuário (opção 1).'
+    Write-Host ''
+    Write-Host 'Opções: salvar arquivos, destravar BitLocker, reparar a inicialização, desfazer ou remover atualização,'
+    Write-Host 'remover driver, ponto de restauração, modo de segurança, chkdsk, SFC e DISM.'
+    $bl = try { Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop } catch { $null }
+    if ($bl -and "$($bl.ProtectionStatus)" -eq 'On') {
+        Write-Host ''
+        Aviso 'Este disco tem BitLocker: na recuperação vai ser pedida a chave de recuperação.'
+        Write-Host '     Confira em "Situação do BitLocker" se a chave está guardada no Entra ID.'
+    }
+    Write-Host ''
+    Write-Host 'Guarde também uma cópia no pendrive da TI (pasta completa do painel): se o disco estiver'
+    Write-Host 'danificado ou com BitLocker sem a chave, a cópia do PC fica inacessível.'
+    Escrever-Log 'Consultou a ferramenta de emergência'
+}
+
 # ---------- Microsoft 365 ----------
 
 function Status-Microsoft365 {
@@ -2892,6 +2993,7 @@ $grupos = [ordered]@{
         @('Situação do BitLocker (chave de recuperação)', ${function:Status-BitLocker}, 'menos de 30 segundos')
     )
     'TI' = @(
+        @('Ferramenta de emergência (para quando o Windows não inicia)', ${function:Ferramenta-Emergencia}, 'imediato'),
         @('Abrir a Assistência Rápida (acesso remoto)', ${function:Abrir-AssistenciaRapida}, 'menos de 1 minuto', $true),
         @('Ver registro de ações deste PC', ${function:Ver-Log}, 'imediato')
     )
@@ -2939,6 +3041,7 @@ if (-not (Eh-Admin)) {
 }
 
 Escrever-Log "Painel aberto (versão $VersaoPainel)"
+try { Instalar-Emergencia | Out-Null } catch { Escrever-Log "Ferramenta de emergência: $($_.Exception.Message)" }
 while ($true) {
     Mostrar-Menu
     $escolha = (Read-Host 'Escolha uma opção').Trim()
