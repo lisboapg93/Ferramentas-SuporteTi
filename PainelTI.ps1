@@ -1093,6 +1093,20 @@ function Procurar-BackupsDrivers {
     } | Sort-Object FullName -Unique | Sort-Object LastWriteTime -Descending
 }
 
+# Abre a janela "Procurar Pasta" do Windows. Devolve o caminho escolhido ou $null se cancelar.
+# A janela-dona fica "sempre no topo" para o diálogo não abrir escondido atrás do console.
+function Escolher-Pasta([string]$descricao) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dono = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }
+    $janela = New-Object System.Windows.Forms.FolderBrowserDialog
+    $janela.Description = $descricao
+    $janela.ShowNewFolderButton = $false
+    try {
+        if ($janela.ShowDialog($dono) -eq [System.Windows.Forms.DialogResult]::OK) { return $janela.SelectedPath }
+        return $null
+    } finally { $janela.Dispose(); $dono.Dispose() }
+}
+
 function Restaurar-Drivers {
     Titulo 'Restaurar drivers de um backup'
     Iniciar-Etapas 1
@@ -1103,11 +1117,15 @@ function Restaurar-Drivers {
         $i = 0
         foreach ($b in $backups) { $i++; Write-Host ('  {0}. {1}  ({2:dd/MM/yyyy})' -f $i, $b.FullName, $b.LastWriteTime) }
     } else {
-        Aviso 'Nenhum backup encontrado. Conecte o pendrive/HD do backup ou digite o caminho da pasta.'
+        Aviso 'Nenhum backup encontrado. Conecte o pendrive/HD do backup, procure a pasta ou digite o caminho.'
     }
-    $r = (Read-Host 'Número do backup ou caminho da pasta (Enter cancela)').Trim().Trim('"')
+    Write-Host '  P. Procurar a pasta (abre a janela do Windows)'
+    $r = (Read-Host 'Número do backup, P ou caminho da pasta (Enter cancela)').Trim().Trim('"')
     if (-not $r) { return }
-    if ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $backups.Count) { $origem = $backups[[int]$r - 1].FullName }
+    if ($r -match '^[pP]$') {
+        $origem = Escolher-Pasta 'Escolha a pasta do backup de drivers (ex.: Drivers_PC_2026-12-17)'
+        if (-not $origem) { Aviso 'Nenhuma pasta escolhida.'; return }
+    } elseif ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $backups.Count) { $origem = $backups[[int]$r - 1].FullName }
     else { $origem = $r }
     if (-not (Test-Path $origem -PathType Container)) { Erro "Pasta não encontrada: $origem"; return }
 
