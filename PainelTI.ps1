@@ -18,6 +18,9 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
 # ---------- Base ----------
 
+# Versão do painel: aparece no menu, no log e no check-up. Atualize a cada mudança (ano.mês.dia).
+$VersaoPainel = '2026.12.17'
+
 # Ajuste aqui o endereço do SharePoint da sua empresa (usado no teste de conexão).
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
 
@@ -40,10 +43,13 @@ function Eh-Admin {
 # Ela some sozinha antes de qualquer mensagem (Ok, Aviso, Erro, Titulo, perguntas).
 
 $script:BarraAtiva = $false
+# Modo automático (check-up completo): sem barra de progresso e sem perguntas (todas respondidas "não").
+$script:Automatico = $false
 $script:EtapaN = 0
 $script:EtapaTotal = 1
 
 function Barra-Progresso([int]$atual, [int]$total, [string]$texto) {
+    if ($script:Automatico) { return }
     $largura = 20
     $total = [math]::Max(1, $total)
     $atual = [math]::Min([math]::Max(0, $atual), $total)
@@ -68,6 +74,7 @@ function Aviso([string]$texto) { Limpar-Linha; Write-Host "[!]  $texto" -Foregro
 function Erro([string]$texto) { Limpar-Linha; Write-Host "[X]  $texto" -ForegroundColor Red }
 
 function Confirmar([string]$pergunta) {
+    if ($script:Automatico) { return $false }
     Limpar-Linha
     $r = Read-Host "$pergunta (S/N)"
     return $r -match '^[sS]'
@@ -1251,6 +1258,7 @@ function Drivers-Desconhecidos {
     $linhas | ForEach-Object { Write-Host $_ }
     Write-Host '"código XXXX" = fabricante fora da lista do painel: pesquise o ID para descobrir.'
     Escrever-Log "Drivers desconhecidos: $($sem.Count) encontrado(s)"
+    if ($script:Automatico) { return }
 
     while ($true) {
         Write-Host ''
@@ -1325,9 +1333,9 @@ function Listar-UnidadesExternas {
         Where-Object { $_.DeviceID -ne $env:SystemDrive })
 }
 
-function Backup-Drivers {
-    Titulo 'Backup dos drivers instalados'
-    $base = $PastaTI
+# Pergunta onde salvar um backup: neste PC, num pendrive/HD da lista ou numa pasta escolhida na janela.
+# Devolve a pasta-base (o backup cria a própria subpasta dentro dela) ou $null se cancelar.
+function Escolher-DestinoBackup([string]$oque) {
     $unidades = Listar-UnidadesExternas
     Aviso "Backup salvo em $env:SystemDrive é apagado se o Windows for formatado. Antes de formatar, salve num pendrive ou HD externo."
     if (-not $unidades.Count) { Aviso 'Nenhum pendrive/HD externo conectado.' }
@@ -1341,16 +1349,27 @@ function Backup-Drivers {
     }
     Write-Host '  P. Escolher outra pasta (abre a janela do Windows)'
     $r = (Read-Host 'Onde salvar? (Enter cancela)').Trim()
-    if (-not $r) { return }
+    if (-not $r) { return $null }
+    if ($r -eq '0') { return $PastaTI }
+    if ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $unidades.Count) {
+        return Join-Path ($unidades[[int]$r - 1].DeviceID + '\') 'PainelTI'
+    }
     if ($r -match '^[pP]$') {
-        $base = Escolher-Pasta 'Escolha onde salvar o backup dos drivers (uma pasta Drivers_... será criada dentro dela)' $true
-        if (-not $base) { Aviso 'Nenhuma pasta escolhida.'; return }
+        $base = Escolher-Pasta "Escolha onde salvar o backup $oque (uma subpasta será criada dentro dela)" $true
+        if (-not $base) { Aviso 'Nenhuma pasta escolhida.'; return $null }
         if ($base.StartsWith($env:SystemDrive, [StringComparison]::OrdinalIgnoreCase)) {
             Aviso "Pasta no $env:SystemDrive: será apagada se o Windows for formatado."
         }
-    } elseif ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $unidades.Count) {
-        $base = Join-Path ($unidades[[int]$r - 1].DeviceID + '\') 'PainelTI'
-    } elseif ($r -ne '0') { Aviso 'Opção inválida.'; return }
+        return $base
+    }
+    Aviso 'Opção inválida.'
+    return $null
+}
+
+function Backup-Drivers {
+    Titulo 'Backup dos drivers instalados'
+    $base = Escolher-DestinoBackup 'dos drivers'
+    if (-not $base) { return }
 
     $destino = Join-Path $base ("Drivers_{0}_{1:yyyy-MM-dd}" -f $env:COMPUTERNAME, (Get-Date))
     New-Item -ItemType Directory -Path $destino -Force | Out-Null
@@ -1360,14 +1379,14 @@ function Backup-Drivers {
     catch { Erro "Falha no backup: $($_.Exception.Message)"; return }
     $total = @(Get-ChildItem $destino -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue).Count
     Ok "$total driver(s) salvos em $destino"
-    Registrar-BackupDrivers $destino
+    Registrar-Backup $destino
     Write-Host 'Para colocar de volta depois de formatar: opção "Restaurar drivers de um backup".'
     Escrever-Log "Backup de $total drivers em $destino"
 }
 
 # Índice de backups de cada disco: X:\PainelTI\backups.txt, com o caminho SEM a letra da unidade
 # (ex.: \Backups\Clientes\Drivers_PC_2026-12-17), porque a letra do pendrive pode mudar depois de formatar.
-function Registrar-BackupDrivers([string]$pasta) {
+function Registrar-Backup([string]$pasta) {
     $raiz = [IO.Path]::GetPathRoot($pasta)
     if ($raiz -notmatch '^[A-Za-z]:\\$') { return }   # pasta de rede: não dá para achar depois pela letra
     $indice = Join-Path $raiz 'PainelTI\backups.txt'
@@ -1380,9 +1399,9 @@ function Registrar-BackupDrivers([string]$pasta) {
     } catch { Aviso "Não foi possível registrar o backup em $indice; na restauração, use P para achar a pasta." }
 }
 
-# Backups em C:\ProgramData\PainelTI, em X:\PainelTI e na raiz de cada disco/pendrive,
-# mais as pastas listadas no índice (backups.txt) de cada disco.
-function Procurar-BackupsDrivers {
+# Backups (pastas que começam com $prefixo, ex.: Drivers_ ou Dados_) em C:\ProgramData\PainelTI,
+# em X:\PainelTI e na raiz de cada disco/pendrive, mais as pastas listadas no índice (backups.txt) de cada disco.
+function Procurar-Backups([string]$prefixo) {
     $raizes = @($PastaTI)
     $registrados = @()
     foreach ($d in Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2 OR DriveType=3') {
@@ -1391,12 +1410,14 @@ function Procurar-BackupsDrivers {
         if (Test-Path $indice) {
             foreach ($linha in Get-Content $indice -Encoding UTF8 -ErrorAction SilentlyContinue) {
                 $caminho = $d.DeviceID + $linha.Trim()
-                if ($linha.Trim() -and (Test-Path $caminho -PathType Container)) { $registrados += Get-Item $caminho }
+                if ($linha.Trim() -and (Split-Path $caminho -Leaf) -like "$prefixo*" -and (Test-Path $caminho -PathType Container)) {
+                    $registrados += Get-Item $caminho
+                }
             }
         }
     }
     $achados = $raizes | Where-Object { Test-Path $_ } | ForEach-Object {
-        Get-ChildItem $_ -Directory -Filter 'Drivers_*' -ErrorAction SilentlyContinue
+        Get-ChildItem $_ -Directory -Filter "$prefixo*" -ErrorAction SilentlyContinue
     }
     @($achados) + $registrados | Where-Object { $_ } |
         Sort-Object FullName -Unique | Sort-Object LastWriteTime -Descending
@@ -1416,11 +1437,13 @@ function Escolher-Pasta([string]$descricao, [bool]$novaPasta = $false) {
     } finally { $janela.Dispose(); $dono.Dispose() }
 }
 
-function Restaurar-Drivers {
-    Titulo 'Restaurar drivers de um backup'
+# Lista os backups encontrados ($prefixo = Drivers_ ou Dados_) e deixa escolher por número, pela janela (P)
+# ou digitando o caminho. Uma pasta "de cima" (ex.: E:\Backups) é varrida até 3 níveis abaixo.
+# Devolve o caminho do backup ou $null se cancelar.
+function Escolher-Backup([string]$prefixo) {
     Iniciar-Etapas 1
     Etapa 'Procurando backups nos discos e pendrives...'
-    $backups = @(Procurar-BackupsDrivers)
+    $backups = @(Procurar-Backups $prefixo)
     Limpar-Linha
     if ($backups.Count) {
         $i = 0
@@ -1430,19 +1453,18 @@ function Restaurar-Drivers {
     }
     Write-Host '  P. Procurar a pasta (abre a janela do Windows)'
     $r = (Read-Host 'Número do backup, P ou caminho da pasta (Enter cancela)').Trim().Trim('"')
-    if (-not $r) { return }
+    if (-not $r) { return $null }
     if ($r -match '^[pP]$') {
-        $origem = Escolher-Pasta 'Escolha a pasta do backup (Drivers_...) ou a pasta onde ele está guardado'
-        if (-not $origem) { Aviso 'Nenhuma pasta escolhida.'; return }
+        $origem = Escolher-Pasta "Escolha a pasta do backup ($prefixo...) ou a pasta onde ele está guardado"
+        if (-not $origem) { Aviso 'Nenhuma pasta escolhida.'; return $null }
     } elseif ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $backups.Count) { $origem = $backups[[int]$r - 1].FullName }
     else { $origem = $r }
-    if (-not (Test-Path $origem -PathType Container)) { Erro "Pasta não encontrada: $origem"; return }
+    if (-not (Test-Path $origem -PathType Container)) { Erro "Pasta não encontrada: $origem"; return $null }
 
-    # Escolheu uma pasta "de cima" (ex.: E:\Backups)? Procura os backups Drivers_* até 3 níveis abaixo.
-    if ((Split-Path $origem -Leaf) -notlike 'Drivers_*') {
+    if ((Split-Path $origem -Leaf) -notlike "$prefixo*") {
         Iniciar-Etapas 1
         Etapa "Procurando backups em $origem..."
-        $dentro = @(Get-ChildItem $origem -Directory -Filter 'Drivers_*' -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+        $dentro = @(Get-ChildItem $origem -Directory -Filter "$prefixo*" -Recurse -Depth 3 -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending)
         Limpar-Linha
         if ($dentro.Count -eq 1) {
@@ -1452,11 +1474,18 @@ function Restaurar-Drivers {
             $i = 0
             foreach ($b in $dentro) { $i++; Write-Host ('  {0}. {1}  ({2:dd/MM/yyyy})' -f $i, $b.FullName, $b.LastWriteTime) }
             $r = (Read-Host 'Número do backup (Enter cancela)').Trim()
-            if (-not ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $dentro.Count)) { return }
+            if (-not ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $dentro.Count)) { return $null }
             $origem = $dentro[[int]$r - 1].FullName
         }
-        # Nenhuma Drivers_* dentro: usa a própria pasta (backup renomeado ou feito por outra ferramenta).
+        # Nenhuma pasta com o prefixo dentro: usa a própria pasta (backup renomeado ou feito por outra ferramenta).
     }
+    return $origem
+}
+
+function Restaurar-Drivers {
+    Titulo 'Restaurar drivers de um backup'
+    $origem = Escolher-Backup 'Drivers_'
+    if (-not $origem) { return }
 
     $infs = @(Get-ChildItem $origem -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue)
     if (-not $infs.Count) { Erro "Nenhum driver (.inf) em $origem"; return }
@@ -1496,6 +1525,293 @@ function Atualizacoes-Windows {
     try { Start-Process UsoClient.exe -ArgumentList 'StartScan' -WindowStyle Hidden } catch {}
     Ok 'Procura de atualizações iniciada; a tela do Windows Update foi aberta.'
     Escrever-Log 'Iniciou o Windows Update'
+}
+
+# ---------- Dados do usuário (backup e restauração) ----------
+
+# Pastas pessoais: nome no backup, valor em "User Shell Folders" e pasta padrão dentro do perfil.
+# O Windows guarda o caminho real no registro, inclusive quando o OneDrive move a pasta para a nuvem.
+$PastasUsuario = @(
+    @{ Nome = 'Área de Trabalho'; Valor = 'Desktop';                                 Padrao = 'Desktop' },
+    @{ Nome = 'Documentos';       Valor = 'Personal';                                Padrao = 'Documents' },
+    @{ Nome = 'Downloads';        Valor = '{374DE290-123F-4565-9164-39C4925E467B}';  Padrao = 'Downloads' },
+    @{ Nome = 'Imagens';          Valor = 'My Pictures';                             Padrao = 'Pictures' },
+    @{ Nome = 'Vídeos';           Valor = 'My Video';                                Padrao = 'Videos' },
+    @{ Nome = 'Músicas';          Valor = 'My Music';                                Padrao = 'Music' }
+)
+# Navegadores: só o arquivo de favoritos (Bookmarks). Senhas e cookies NÃO são copiados.
+$Navegadores = @(
+    @{ Nome = 'Edge';   Pasta = 'Microsoft\Edge\User Data';  Processo = 'msedge' },
+    @{ Nome = 'Chrome'; Pasta = 'Google\Chrome\User Data';   Processo = 'chrome' }
+)
+$PrintBrm = Join-Path $env:SystemRoot 'System32\spool\tools\PrintBrm.exe'
+
+# Lista os perfis de usuário do PC e deixa escolher (Enter = usuário logado).
+function Escolher-Usuario {
+    $logado = Obter-UsuarioLogado
+    $perfis = @(Get-CimInstance Win32_UserProfile | Where-Object { -not $_.Special -and $_.LocalPath -like "$env:SystemDrive\Users\*" } |
+        Sort-Object LastUseTime -Descending | ForEach-Object {
+            $nome = try { (New-Object Security.Principal.SecurityIdentifier $_.SID).Translate([Security.Principal.NTAccount]).Value } catch { Split-Path $_.LocalPath -Leaf }
+            [pscustomobject]@{ Nome = $nome; Sid = $_.SID; Perfil = $_.LocalPath }
+        })
+    if (-not $perfis.Count) { Erro 'Nenhum perfil de usuário encontrado neste PC.'; return $null }
+    $i = 0
+    foreach ($p in $perfis) {
+        $i++
+        $marca = if ($logado -and $p.Sid -eq $logado.Sid) { '  <- logado agora' } else { '' }
+        Write-Host ('  {0}. {1}  ({2}){3}' -f $i, $p.Nome, $p.Perfil, $marca)
+    }
+    $padrao = if ($logado -and $logado.Sid) { $logado.Nome } else { $null }
+    $pergunta = if ($padrao) { "Número do usuário (Enter = $padrao)" } else { 'Número do usuário (Enter cancela)' }
+    $r = (Read-Host $pergunta).Trim()
+    if (-not $r) { if ($padrao) { return ($perfis | Where-Object Sid -eq $logado.Sid | Select-Object -First 1) } else { return $null } }
+    if ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $perfis.Count) { return $perfis[[int]$r - 1] }
+    Aviso 'Opção inválida.'
+    return $null
+}
+
+# Caminho real de uma pasta pessoal do usuário (lê o registro dele se estiver carregado; senão, a pasta padrão).
+function Pasta-DoUsuario($usuario, $pasta) {
+    $caminho = $null
+    $chave = "Registry::HKEY_USERS\$($usuario.Sid)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+    if ($usuario.Sid -and (Test-Path $chave)) { $caminho = (Get-ItemProperty $chave -ErrorAction SilentlyContinue).($pasta.Valor) }
+    if (-not $caminho) { return Join-Path $usuario.Perfil $pasta.Padrao }
+    $caminho = $caminho -replace '%USERPROFILE%', $usuario.Perfil
+    [Environment]::ExpandEnvironmentVariables($caminho)
+}
+
+# Pastas de perfil do navegador (Default, Profile 1...) que têm favoritos.
+function Perfis-Navegador([string]$userData) {
+    if (-not (Test-Path $userData)) { return @() }
+    @(Get-ChildItem $userData -Directory -ErrorAction SilentlyContinue |
+        Where-Object { ($_.Name -eq 'Default' -or $_.Name -like 'Profile *') -and (Test-Path (Join-Path $_.FullName 'Bookmarks')) })
+}
+
+# Copia uma pasta com o robocopy. /XO = não sobrescreve arquivo mais novo no destino (usado na restauração).
+# Devolve $true se copiou (códigos do robocopy abaixo de 8 = sucesso).
+function Copiar-Pasta([string]$origem, [string]$destino, [string]$log, [switch]$ManterMaisNovos) {
+    $parametros = @($origem, $destino, '/E', '/R:1', '/W:1', '/XJ', '/NP', '/NFL', '/NDL', "/LOG+:$log")
+    if ($ManterMaisNovos) { $parametros += '/XO' }
+    & robocopy.exe @parametros | Out-Null
+    return ($LASTEXITCODE -lt 8)
+}
+
+# Programas instalados (para saber o que reinstalar depois de formatar).
+function Listar-ProgramasInstalados($usuario) {
+    $chaves = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+    if ($usuario.Sid) { $chaves += "Registry::HKEY_USERS\$($usuario.Sid)\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" }
+    Get-ItemProperty $chaves -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 -and -not $_.ParentKeyName } |
+        Sort-Object DisplayName -Unique |
+        ForEach-Object { '{0}  {1}  ({2})' -f $_.DisplayName, $_.DisplayVersion, $_.Publisher }
+}
+
+function Backup-DadosUsuario {
+    Titulo 'Backup dos dados do usuário'
+    Write-Host 'De qual usuário?'
+    $usuario = Escolher-Usuario
+    if (-not $usuario) { return }
+
+    # O que será copiado.
+    Iniciar-Etapas ($PastasUsuario.Count + 2)
+    $itens = New-Object System.Collections.Generic.List[object]
+    $naNuvem = @()
+    foreach ($p in $PastasUsuario) {
+        Etapa "Medindo $($p.Nome)..."
+        $caminho = Pasta-DoUsuario $usuario $p
+        if (-not (Test-Path $caminho)) { continue }
+        if ($caminho -match '\\OneDrive') { $naNuvem += [pscustomobject]@{ Nome = $p.Nome; Origem = $caminho }; continue }
+        $itens.Add([pscustomobject]@{ Tipo = 'Pasta'; Nome = $p.Nome; Origem = $caminho; Tamanho = (Tamanho-Pasta $caminho) })
+    }
+    Etapa 'Procurando favoritos dos navegadores...'
+    $favoritos = foreach ($n in $Navegadores) {
+        foreach ($perfil in Perfis-Navegador (Join-Path $usuario.Perfil "AppData\Local\$($n.Pasta)")) {
+            [pscustomobject]@{ Navegador = $n.Nome; Perfil = $perfil.Name; Arquivo = (Join-Path $perfil.FullName 'Bookmarks') }
+        }
+    }
+    $favoritos = @($favoritos)
+    Etapa 'Procurando assinaturas do Outlook...'
+    $assinaturas = Join-Path $usuario.Perfil 'AppData\Roaming\Microsoft\Signatures'
+    $temAssinaturas = Test-Path $assinaturas
+    Limpar-Linha
+
+    Write-Host ''
+    Write-Host "Usuário: $($usuario.Nome)"
+    foreach ($i in $itens) { Write-Host ('  {0,-18} {1,10}   {2}' -f $i.Nome, (MB $i.Tamanho), $i.Origem) }
+    foreach ($i in $naNuvem) { Write-Host ('  {0,-18} {1,10}   {2}' -f $i.Nome, 'OneDrive', $i.Origem) -ForegroundColor DarkGray }
+    Write-Host ('  {0,-18} {1}' -f 'Favoritos', $(if ($favoritos.Count) { ($favoritos | ForEach-Object { "$($_.Navegador) ($($_.Perfil))" }) -join ', ' } else { 'nenhum' }))
+    Write-Host ('  {0,-18} {1}' -f 'Assinaturas', $(if ($temAssinaturas) { 'Outlook clássico' } else { 'nenhuma' }))
+    Write-Host '  Também vão: lista de programas instalados; opcionalmente redes Wi-Fi e impressoras.'
+
+    if ($naNuvem.Count) {
+        Write-Host ''
+        Aviso "$($naNuvem.Count) pasta(s) estão no OneDrive e já ficam salvas na nuvem."
+        if (Confirmar 'Copiar mesmo assim? (baixa da nuvem os arquivos que estiverem só online)') {
+            foreach ($i in $naNuvem) { $itens.Add([pscustomobject]@{ Tipo = 'Pasta'; Nome = $i.Nome; Origem = $i.Origem; Tamanho = (Tamanho-Pasta $i.Origem) }) }
+        }
+    }
+    Write-Host ''
+    $wifi = (Get-Service WlanSvc -ErrorAction SilentlyContinue) -and
+        (Confirmar 'Incluir as redes Wi-Fi salvas? (as senhas ficam em texto no backup: guarde o pendrive com cuidado)')
+    $impressoras = (Test-Path $PrintBrm) -and (Confirmar 'Incluir as impressoras instaladas (com drivers)?')
+
+    $total = ($itens | Measure-Object Tamanho -Sum).Sum
+    Write-Host ''
+    Write-Host ("Total aproximado: {0}" -f (MB $total))
+    $base = Escolher-DestinoBackup 'dos dados do usuário'
+    if (-not $base) { return }
+    $raiz = [IO.Path]::GetPathRoot($base)
+    $livre = try { (Get-PSDrive ($raiz.Substring(0, 1)) -ErrorAction Stop).Free } catch { $null }
+    if ($livre -and $livre -lt $total * 1.05) { Erro ("Espaço insuficiente em {0}: {1} livres para {2}." -f $raiz, (MB $livre), (MB $total)); return }
+
+    $nomeUsuario = Split-Path $usuario.Perfil -Leaf
+    $destino = Join-Path $base ("Dados_{0}_{1}_{2:yyyy-MM-dd}" -f $nomeUsuario, $env:COMPUTERNAME, (Get-Date))
+    New-Item -ItemType Directory -Path $destino -Force | Out-Null
+    $log = Join-Path $destino 'copia.log'
+    $falhas = @()
+
+    Iniciar-Etapas ($itens.Count + 5)
+    foreach ($i in $itens) {
+        Etapa "Copiando $($i.Nome) ($(MB $i.Tamanho))..."
+        if (-not (Copiar-Pasta $i.Origem (Join-Path $destino "Pastas\$($i.Nome)") $log)) { $falhas += $i.Nome }
+    }
+    Etapa 'Copiando favoritos e assinaturas...'
+    foreach ($f in $favoritos) {
+        $pasta = Join-Path $destino "Navegadores\$($f.Navegador)\$($f.Perfil)"
+        New-Item -ItemType Directory -Path $pasta -Force | Out-Null
+        Copy-Item $f.Arquivo $pasta -Force -ErrorAction SilentlyContinue
+    }
+    if ($temAssinaturas -and -not (Copiar-Pasta $assinaturas (Join-Path $destino 'Assinaturas') $log)) { $falhas += 'Assinaturas' }
+    Etapa 'Salvando a lista de programas instalados...'
+    Listar-ProgramasInstalados $usuario | Set-Content (Join-Path $destino 'Programas instalados.txt') -Encoding UTF8
+    Etapa 'Exportando redes Wi-Fi...'
+    if ($wifi) {
+        $pastaWifi = Join-Path $destino 'WiFi'
+        New-Item -ItemType Directory -Path $pastaWifi -Force | Out-Null
+        # Start-Process com a linha pronta: o netsh precisa de folder="..." com as aspas literais.
+        Start-Process netsh.exe -ArgumentList "wlan export profile key=clear folder=`"$pastaWifi`"" -Wait -WindowStyle Hidden
+        $wifi = @(Get-ChildItem $pastaWifi -Filter *.xml -ErrorAction SilentlyContinue).Count -gt 0
+    }
+    Etapa 'Exportando impressoras (pode demorar)...'
+    if ($impressoras) {
+        & $PrintBrm -b -f (Join-Path $destino 'Impressoras.printerExport') | Out-Null
+        if ($LASTEXITCODE -ne 0) { $falhas += 'Impressoras'; $impressoras = $false }
+    }
+    Etapa 'Gravando o resumo do backup...'
+    [pscustomobject]@{
+        Versao       = $VersaoPainel
+        Usuario      = $usuario.Nome
+        PC           = $env:COMPUTERNAME
+        Data         = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+        Pastas       = @($itens | Where-Object { $falhas -notcontains $_.Nome } | ForEach-Object Nome)
+        Favoritos    = @($favoritos | ForEach-Object { "$($_.Navegador)\$($_.Perfil)" })
+        Assinaturas  = [bool]($temAssinaturas -and $falhas -notcontains 'Assinaturas')
+        WiFi         = [bool]$wifi
+        Impressoras  = [bool]$impressoras
+    } | ConvertTo-Json | Set-Content (Join-Path $destino 'backup.json') -Encoding UTF8
+    Limpar-Linha
+
+    Registrar-Backup $destino
+    if ($falhas.Count) { Aviso "Com problema: $($falhas -join ', '). Detalhes em $log" }
+    Ok "Backup salvo em $destino"
+    Write-Host 'Para colocar de volta: opção "Restaurar dados do usuário".'
+    Escrever-Log "Backup dos dados de $($usuario.Nome) em $destino ($(MB $total); falhas: $($falhas.Count))"
+}
+
+function Restaurar-DadosUsuario {
+    Titulo 'Restaurar dados do usuário'
+    $origem = Escolher-Backup 'Dados_'
+    if (-not $origem) { return }
+    $resumo = Join-Path $origem 'backup.json'
+    if (-not (Test-Path $resumo)) { Erro "Não é um backup de dados do painel (falta backup.json em $origem)."; return }
+    $b = Get-Content $resumo -Raw -Encoding UTF8 | ConvertFrom-Json
+    Write-Host ''
+    Write-Host "Backup de $($b.Usuario), PC $($b.PC), feito em $($b.Data)"
+    Write-Host "  Pastas: $(@($b.Pastas) -join ', ')"
+    if (@($b.Favoritos).Count) { Write-Host "  Favoritos: $(@($b.Favoritos) -join ', ')" }
+    if ($b.Assinaturas) { Write-Host '  Assinaturas do Outlook' }
+    if ($b.WiFi) { Write-Host '  Redes Wi-Fi' }
+    if ($b.Impressoras) { Write-Host '  Impressoras' }
+
+    Write-Host ''
+    Write-Host 'Para qual usuário? (ele precisa ter entrado no PC pelo menos uma vez)'
+    $usuario = Escolher-Usuario
+    if (-not $usuario) { return }
+    $logado = Obter-UsuarioLogado
+    if (-not ($logado -and $logado.Sid -eq $usuario.Sid)) {
+        Aviso 'Esse usuário não está logado: as pastas vão para os locais padrão do perfil (sem redirecionamento do OneDrive).'
+    }
+    Write-Host 'Nada é apagado: arquivos que já existem no PC e são mais novos que os do backup são mantidos.'
+    if (-not (Confirmar "Restaurar para $($usuario.Nome)?")) { return }
+
+    $log = Join-Path $PastaTI ('RestauracaoDados_{0:yyyy-MM-dd_HHmm}.log' -f (Get-Date))
+    $falhas = @(); $feitos = @()
+    $pastas = @($b.Pastas)
+    Iniciar-Etapas ($pastas.Count + 1)
+    foreach ($nome in $pastas) {
+        Etapa "Restaurando $nome..."
+        $def = $PastasUsuario | Where-Object { $_.Nome -eq $nome } | Select-Object -First 1
+        $de = Join-Path $origem "Pastas\$nome"
+        if (-not $def -or -not (Test-Path $de)) { $falhas += $nome; continue }
+        if (Copiar-Pasta $de (Pasta-DoUsuario $usuario $def) $log -ManterMaisNovos) { $feitos += $nome } else { $falhas += $nome }
+    }
+    Etapa 'Restaurando assinaturas do Outlook...'
+    $deAssin = Join-Path $origem 'Assinaturas'
+    if ($b.Assinaturas -and (Test-Path $deAssin)) {
+        if (Copiar-Pasta $deAssin (Join-Path $usuario.Perfil 'AppData\Roaming\Microsoft\Signatures') $log -ManterMaisNovos) { $feitos += 'Assinaturas' }
+        else { $falhas += 'Assinaturas' }
+    }
+    Limpar-Linha
+
+    # Favoritos: o navegador precisa estar fechado, senão regrava o arquivo antigo por cima.
+    if (@($b.Favoritos).Count) {
+        $abertos = @($Navegadores | Where-Object { Get-Process $_.Processo -ErrorAction SilentlyContinue } | ForEach-Object Nome)
+        $seguir = $true
+        if ($abertos.Count) {
+            Aviso "Feche o $($abertos -join ' e ') para restaurar os favoritos."
+            $seguir = (Read-Host 'Enter depois de fechar (N pula os favoritos)').Trim() -notmatch '^[nN]$'
+        }
+        if ($seguir) {
+            foreach ($f in @($b.Favoritos)) {
+                $nav, $perfil = $f -split '\\', 2
+                $def = $Navegadores | Where-Object { $_.Nome -eq $nav } | Select-Object -First 1
+                $de = Join-Path $origem "Navegadores\$f\Bookmarks"
+                if (-not $def -or -not (Test-Path $de)) { $falhas += "Favoritos $f"; continue }
+                $para = Join-Path $usuario.Perfil "AppData\Local\$($def.Pasta)\$perfil"
+                New-Item -ItemType Directory -Path $para -Force | Out-Null
+                $atual = Join-Path $para 'Bookmarks'
+                if (Test-Path $atual) { Copy-Item $atual "$atual.antes_restauracao" -Force }   # guarda os favoritos que já existiam
+                try { Copy-Item $de $atual -Force -ErrorAction Stop; $feitos += "Favoritos $f" } catch { $falhas += "Favoritos $f" }
+            }
+            Write-Host 'Favoritos antigos deste PC (se havia) ficaram como "Bookmarks.antes_restauracao". Com a sincronização ligada, o navegador junta com os da conta.'
+        }
+    }
+
+    $pastaWifi = Join-Path $origem 'WiFi'
+    if ($b.WiFi -and (Test-Path $pastaWifi) -and (Confirmar 'Adicionar as redes Wi-Fi do backup?')) {
+        $ok = 0
+        foreach ($x in Get-ChildItem $pastaWifi -Filter *.xml) {
+            $p = Start-Process netsh.exe -ArgumentList "wlan add profile filename=`"$($x.FullName)`" user=all" -Wait -PassThru -WindowStyle Hidden
+            if ($p.ExitCode -eq 0) { $ok++ }
+        }
+        $feitos += "$ok rede(s) Wi-Fi"
+    }
+    $arqImp = Join-Path $origem 'Impressoras.printerExport'
+    if ($b.Impressoras -and (Test-Path $arqImp) -and (Test-Path $PrintBrm) -and (Confirmar 'Instalar as impressoras do backup?')) {
+        Iniciar-Etapas 1
+        Etapa 'Instalando impressoras (pode demorar)...'
+        & $PrintBrm -r -f $arqImp | Out-Null
+        Limpar-Linha
+        if ($LASTEXITCODE -eq 0) { $feitos += 'Impressoras' } else { $falhas += 'Impressoras' }
+    }
+
+    Write-Host ''
+    if ($feitos.Count) { Ok "Restaurado: $($feitos -join ', ')" }
+    if ($falhas.Count) { Aviso "Com problema: $($falhas -join ', '). Detalhes em $log" }
+    $programas = Join-Path $origem 'Programas instalados.txt'
+    if ((Test-Path $programas) -and (Confirmar 'Abrir a lista de programas que estavam instalados (para reinstalar)?')) { Start-Process notepad.exe -ArgumentList "`"$programas`"" }
+    Escrever-Log "Restaurou dados de $origem para $($usuario.Nome) (ok: $($feitos.Count); falhas: $($falhas.Count))"
 }
 
 # ---------- Microsoft 365 ----------
@@ -1610,9 +1926,142 @@ function Defender-Firewall {
     Escrever-Log "Defender/Firewall: pedido para $alvo"
 }
 
+# ---------- BitLocker ----------
+
+function Status-BitLocker {
+    Titulo 'Situação do BitLocker (criptografia do disco)'
+    while ($true) {
+        Iniciar-Etapas 2
+        Etapa 'Lendo a criptografia dos discos...'
+        try { $volumes = @(Get-BitLockerVolume -ErrorAction Stop | Where-Object { $_.MountPoint -match '^[A-Za-z]:$' } | Sort-Object MountPoint) }
+        catch { Limpar-Linha; Aviso 'BitLocker não disponível neste Windows (edição Home ou recurso desativado).'; return }
+        Etapa 'Conferindo a cópia da chave no Entra ID...'
+        $noEntra = "$(dsregcmd /status)" -match 'AzureAdJoined\s*:\s*YES'
+        # Evento 845 = "informações de recuperação do volume X: salvas no Azure AD/Entra ID".
+        $copias = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-BitLocker/BitLocker Management'; Id = 845 } -MaxEvents 50 -ErrorAction SilentlyContinue)
+        Limpar-Linha
+
+        Write-Host ''
+        foreach ($v in $volumes) {
+            $chaves = @($v.KeyProtector | Where-Object KeyProtectorType -eq 'RecoveryPassword')
+            $status = switch ("$($v.VolumeStatus)") {
+                'FullyEncrypted'        { 'criptografado' }
+                'FullyDecrypted'        { 'NÃO criptografado' }
+                'EncryptionInProgress'  { "criptografando ($($v.EncryptionPercentage)%)" }
+                'DecryptionInProgress'  { "descriptografando ($($v.EncryptionPercentage)%)" }
+                default                 { "$($v.VolumeStatus)" }
+            }
+            $cifrado = "$($v.VolumeStatus)" -ne 'FullyDecrypted'
+            $suspenso = $cifrado -and "$($v.ProtectionStatus)" -eq 'Off'
+            Write-Host "--- Unidade $($v.MountPoint) ---" -ForegroundColor DarkCyan
+            Write-Host "  Situação:   $status$(if ($cifrado) { " ($($v.EncryptionMethod))" })"
+            if ($suspenso) { Aviso '  Proteção SUSPENSA: o disco está criptografado, mas destravado. Retome a proteção (R).' }
+            elseif ($cifrado) { Write-Host '  Proteção:   ligada' }
+            if ($cifrado) {
+                if ($chaves.Count) {
+                    Write-Host "  Chave de recuperação (ID): $(($chaves | ForEach-Object { $_.KeyProtectorId.Trim('{}') }) -join ', ')"
+                    $ultima = $copias | Where-Object { $_.Message -match [regex]::Escape($v.MountPoint) } | Select-Object -First 1
+                    if ($ultima) { Ok ("  Cópia da chave no Entra ID: sim (em {0:dd/MM/yyyy})" -f $ultima.TimeCreated) }
+                    elseif ($noEntra) { Aviso '  Cópia da chave no Entra ID: não encontrada neste PC. Envie agora (E) ou confira no portal do Intune/Entra.' }
+                    else { Aviso '  PC fora do Entra ID: anote/guarde a chave de recuperação (C) antes de formatar ou trocar peças.' }
+                } else {
+                    Aviso '  SEM chave de recuperação: se o PC pedir a chave (troca de placa, BIOS), não haverá como destravar.'
+                }
+            }
+            Write-Host ''
+        }
+        Write-Host 'Antes de formatar ou trocar placa-mãe/disco, garanta que a chave de recuperação está guardada.'
+        Write-Host 'Atualizar a BIOS: suspenda a proteção (S) para o PC não pedir a chave no próximo início.'
+        Escrever-Log "BitLocker: $(($volumes | ForEach-Object { "$($_.MountPoint)=$($_.VolumeStatus)/$($_.ProtectionStatus)" }) -join ', ')"
+        if ($script:Automatico) { return }
+
+        Write-Host ''
+        Write-Host '  C = mostrar chave de recuperação   E = enviar chave ao Entra ID   R = retomar proteção'
+        Write-Host '  S = suspender até o próximo reinício (atualização de BIOS)   Enter = voltar'
+        $op = (Read-Host 'Escolha').Trim().ToUpper()
+        if (-not $op) { return }
+        if ($op -notin 'C', 'E', 'R', 'S') { Aviso 'Opção inválida.'; continue }
+        $letra = (Read-Host "Unidade (Enter = $env:SystemDrive)").Trim().TrimEnd(':', '\')
+        $unidade = if ($letra) { "$($letra.ToUpper()):" } else { $env:SystemDrive }
+        $v = $volumes | Where-Object MountPoint -eq $unidade | Select-Object -First 1
+        if (-not $v) { Erro "Unidade $unidade não encontrada."; continue }
+        $chave = @($v.KeyProtector | Where-Object KeyProtectorType -eq 'RecoveryPassword') | Select-Object -First 1
+        try {
+            switch ($op) {
+                'C' {
+                    if (-not $chave) { Erro 'Essa unidade não tem chave de recuperação.'; break }
+                    Aviso 'A chave destrava o disco: não envie por e-mail/chat nem deixe anotada à vista.'
+                    Write-Host "  ID:    $($chave.KeyProtectorId.Trim('{}'))"
+                    Write-Host "  Chave: $($chave.RecoveryPassword)" -ForegroundColor Yellow
+                    Escrever-Log "BitLocker: mostrou a chave de recuperação de $unidade"
+                }
+                'E' {
+                    if (-not $noEntra) { Erro 'Este PC não está no Entra ID.'; break }
+                    if (-not $chave) { Erro 'Essa unidade não tem chave de recuperação.'; break }
+                    BackupToAAD-BitLockerKeyProtector -MountPoint $unidade -KeyProtectorId $chave.KeyProtectorId -ErrorAction Stop | Out-Null
+                    Ok "Chave de $unidade enviada ao Entra ID."
+                    Escrever-Log "BitLocker: enviou a chave de $unidade ao Entra ID"
+                }
+                'R' {
+                    Resume-BitLocker -MountPoint $unidade -ErrorAction Stop | Out-Null
+                    Ok "Proteção de $unidade retomada."
+                    Escrever-Log "BitLocker: retomou a proteção de $unidade"
+                }
+                'S' {
+                    if (-not (Confirmar "Suspender a proteção de $unidade até o próximo reinício?")) { break }
+                    Suspend-BitLocker -MountPoint $unidade -RebootCount 1 -ErrorAction Stop | Out-Null
+                    Ok "Proteção de $unidade suspensa; volta sozinha depois do próximo reinício."
+                    Escrever-Log "BitLocker: suspendeu $unidade por 1 reinício"
+                }
+            }
+        } catch { Erro "Não foi possível: $($_.Exception.Message)" }
+        Write-Host ''
+        Read-Host 'Enter para atualizar a situação' | Out-Null
+    }
+}
+
 function Ver-Log {
     Titulo 'Últimas ações registradas neste PC'
     if (Test-Path $Log) { Get-Content $Log -Tail 20 } else { Write-Host 'Ainda não há registros.' }
+}
+
+# ---------- Check-up completo ----------
+
+# Roda os diagnósticos em sequência, sem perguntas, e grava tudo num relatório .txt para anexar ao chamado.
+function Checkup-Completo {
+    Titulo 'Check-up completo'
+    $etapas = @(
+        @('Especificações do computador', ${function:Especificacoes-Computador}),
+        @('Diagnóstico de lentidão', ${function:Diagnostico-Lentidao}),
+        @('Saúde do disco', ${function:Saude-Disco}),
+        @('Eventos críticos', ${function:Eventos-Criticos}),
+        @('Dispositivos com erro', ${function:Dispositivos-ComErro}),
+        @('Drivers desconhecidos', ${function:Drivers-Desconhecidos}),
+        @('BitLocker', ${function:Status-BitLocker}),
+        @('Vínculo com a Microsoft', ${function:Status-Microsoft365}),
+        @('Conectividade', ${function:Testar-Conexao})
+    )
+    Aviso "Leva 1 a 2 minutos. Nada é alterado no PC; as perguntas das opções são puladas."
+    $arquivo = Join-Path $PastaTI ('Checkup_{0}_{1:yyyy-MM-dd_HHmm}.txt' -f $env:COMPUTERNAME, (Get-Date))
+    try { Start-Transcript -Path $arquivo -Force | Out-Null } catch { Erro "Não foi possível criar $arquivo"; return }
+    Write-Host ("CHECK-UP COMPLETO - PC {0} - {1:dd/MM/yyyy HH:mm} - painel versão {2}" -f $env:COMPUTERNAME, (Get-Date), $VersaoPainel)
+    $script:Automatico = $true
+    try {
+        $n = 0
+        foreach ($e in $etapas) {
+            $n++
+            Write-Host ''
+            Write-Host ("########## [{0}/{1}] {2} ##########" -f $n, $etapas.Count, $e[0]) -ForegroundColor Magenta
+            try { & $e[1] } catch { Erro "$($e[0]): $($_.Exception.Message)" }
+        }
+    } finally {
+        $script:Automatico = $false
+        Stop-Transcript | Out-Null
+    }
+    Write-Host ''
+    Ok "Relatório salvo em $arquivo"
+    Escrever-Log "Check-up completo: $arquivo"
+    if (Confirmar 'Abrir a pasta do relatório?') { Start-Process explorer.exe -ArgumentList "/select,`"$arquivo`"" }
 }
 
 # ---------- Menu ----------
@@ -1650,7 +2099,8 @@ $grupos = [ordered]@{
         @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador}),
         @('Monitor de recursos e processos', ${function:Monitor-Recursos}),
         @('Eventos críticos recentes (tela azul, desligamentos...)', ${function:Eventos-Criticos}),
-        @('Diagnóstico de lentidão (por que o PC está lento?)', ${function:Diagnostico-Lentidao})
+        @('Diagnóstico de lentidão (por que o PC está lento?)', ${function:Diagnostico-Lentidao}),
+        @('Check-up completo (relatório para o chamado)', ${function:Checkup-Completo})
     )
     'DRIVERS E ATUALIZAÇÕES' = @(
         @('Dispositivos com erro', ${function:Dispositivos-ComErro}),
@@ -1660,12 +2110,19 @@ $grupos = [ordered]@{
         @('Restaurar drivers de um backup (após formatar)', ${function:Restaurar-Drivers}),
         @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows})
     )
+    'DADOS DO USUÁRIO' = @(
+        @('Backup dos dados do usuário (pastas, favoritos, Wi-Fi...)', ${function:Backup-DadosUsuario}),
+        @('Restaurar dados do usuário (após formatar)', ${function:Restaurar-DadosUsuario})
+    )
     'MICROSOFT 365' = @(
         @('Vínculo com a Microsoft (Entra/Intune)', ${function:Status-Microsoft365}),
         @('Sincronizar com o Intune', ${function:Sincronizar-Intune}),
         @('Limpar cache do Teams', ${function:Limpar-CacheTeams})
     )
-    'SEGURANÇA' = @(, @('Desligar/ligar Defender e Firewall', ${function:Defender-Firewall}))
+    'SEGURANÇA' = @(
+        @('Desligar/ligar Defender e Firewall', ${function:Defender-Firewall}),
+        @('Situação do BitLocker (chave de recuperação)', ${function:Status-BitLocker})
+    )
     'TI'        = @(, @('Ver registro de ações deste PC', ${function:Ver-Log}))
 }
 
@@ -1685,6 +2142,7 @@ function Mostrar-Menu {
     $usuario = Obter-UsuarioLogado
     Write-Host '============================================================' -ForegroundColor DarkCyan
     Write-Host '              PAINEL DE SUPORTE DA TI' -ForegroundColor Cyan
+    Write-Host ("              versão $VersaoPainel") -ForegroundColor DarkGray
     Write-Host '============================================================' -ForegroundColor DarkCyan
     Write-Host (" PC: {0}   Usuário logado: {1}" -f $env:COMPUTERNAME, $(if ($usuario) { $usuario.Nome } else { '-' }))
     foreach ($g in $grupos.Keys) {
@@ -1703,7 +2161,7 @@ if (-not (Eh-Admin)) {
     exit 1
 }
 
-Escrever-Log 'Painel aberto'
+Escrever-Log "Painel aberto (versão $VersaoPainel)"
 while ($true) {
     Mostrar-Menu
     $escolha = (Read-Host 'Escolha uma opção').Trim()
