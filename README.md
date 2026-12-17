@@ -4,7 +4,13 @@ Menu em PowerShell com as rotinas de suporte mais comuns em PCs Windows. Registr
 
 ## Como usar
 
-Copie a pasta inteira para o PC e dê dois cliques em **`Abrir Painel TI.bat`** (pede permissão de administrador). Precisa de Windows 10/11.
+Copie a pasta inteira para o PC (pasta local ou pendrive) e dê dois cliques em **`Abrir Painel TI.bat`** (pede permissão de administrador). Precisa de Windows 10/11.
+
+O `.bat` lê o script como texto e o abre na janela de administrador: funciona mesmo quando a política da empresa bloqueia arquivos `.ps1` e com apóstrofo, espaço ou acento no caminho. Evite abrir direto de uma pasta de rede ou unidade mapeada: a janela de administrador pode não enxergá-la.
+
+As tarefas com várias etapas mostram uma barra de progresso com o **tempo restante aproximado** (ex.: `[██████░░░░] 3/6 ~1 min  Testando Teams...`), calculado pela média das etapas já feitas. SFC, DISM e chkdsk mostram o próprio progresso do Windows.
+
+Se a proteção do Defender ou do Firewall estiver desligada, o menu mostra um alerta em vermelho.
 
 As limpezas e o cache do Teams agem no perfil de **quem está logado no PC**, mesmo que a TI tenha aberto o painel com a própria conta de admin.
 
@@ -14,7 +20,7 @@ Antes de distribuir, troque o endereço do SharePoint no início do `PainelTI.ps
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
 ```
 
-A versão do painel aparece no topo do menu (ex.: `versão 2026.12.17`) e no log. Ao mudar o script, atualize `$VersaoPainel` no início do `PainelTI.ps1`: assim dá para saber se o PC está com a cópia mais recente.
+Versão atual: **3.0**. Ela aparece no topo do menu e no log. Ao mudar o script, suba `$VersaoPainel` no início do `PainelTI.ps1` (3.1, 3.2... para ajustes; 4.0 para mudanças grandes): assim dá para saber se o PC está com a cópia mais recente.
 
 Os números das opções são gerados em sequência e mudam quando entram opções novas; por isso este README cita as opções pelo nome.
 
@@ -91,8 +97,11 @@ Antes de formatar ou trocar placa-mãe/disco, garanta que a chave está guardada
 
 ## Cuidados
 
-- Desligar Defender/Firewall deixa o PC exposto: ligue de novo depois do teste.
-- O reset de rede exige reiniciar o PC.
+- Desligar Defender/Firewall deixa o PC exposto: a proteção **volta sozinha em 60 minutos** (tarefa agendada), mas religue antes pelo painel assim que terminar o teste.
+- O reset de rede só vale depois de reiniciar o PC; o acesso remoto (AnyDesk, Assistência Rápida, RDP) cai no reinício.
+- A correção do registro só remove entradas que apontam, com certeza, para arquivo inexistente num disco local; caminhos de rede, pendrive, unidade mapeada ou com variáveis do perfil são ignorados. Antes de remover, faz ponto de restauração e backup `.reg`.
+- Limpar o cache do Teams fecha só o Teams do usuário logado.
 - Backups (drivers e dados) salvos no `C:` somem na formatação: salve em pendrive/HD externo.
 - Backup com redes Wi-Fi guarda as senhas em texto: proteja o pendrive.
 - SFC, DISM e drivers podem levar vários minutos: não feche a janela.
+- Contas do Entra ID (`AzureAD\...`): o painel tenta achar o perfil do usuário logado pelo perfil carregado; se não conseguir, avisa e trabalha só com o que é do computador.

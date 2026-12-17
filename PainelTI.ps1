@@ -18,8 +18,9 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
 # ---------- Base ----------
 
-# Versão do painel: aparece no menu, no log e no check-up. Atualize a cada mudança (ano.mês.dia).
-$VersaoPainel = '2026.12.17'
+# Versão do painel: aparece no menu, no log e no check-up.
+# Ao mudar o script, suba a versão: 3.1, 3.2... para ajustes; 4.0 para mudanças grandes.
+$VersaoPainel = '3.0'
 
 # Ajuste aqui o endereço do SharePoint da sua empresa (usado no teste de conexão).
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
@@ -39,14 +40,16 @@ function Eh-Admin {
 }
 
 # ---------- Barra de progresso ----------
-# Uma linha só, reescrita a cada passo:  [██████░░░░░░░░░░░░░░] 3/6  Testando Teams...
+# Uma linha só, reescrita a cada passo:  [██████░░░░░░░░░░░░░░] 3/6 ~1 min  Testando Teams...
 # Ela some sozinha antes de qualquer mensagem (Ok, Aviso, Erro, Titulo, perguntas).
+# Tempo restante = média das etapas já feitas x etapas que faltam (aproximado: etapas têm durações diferentes).
 
 $script:BarraAtiva = $false
 # Modo automático (check-up completo): sem barra de progresso e sem perguntas (todas respondidas "não").
 $script:Automatico = $false
 $script:EtapaN = 0
 $script:EtapaTotal = 1
+$script:InicioBarra = Get-Date
 
 function Barra-Progresso([int]$atual, [int]$total, [string]$texto) {
     if ($script:Automatico) { return }
@@ -55,7 +58,14 @@ function Barra-Progresso([int]$atual, [int]$total, [string]$texto) {
     $atual = [math]::Min([math]::Max(0, $atual), $total)
     $cheio = [math]::Round($largura * $atual / $total)
     $barra = ([string][char]0x2588 * $cheio) + ([string][char]0x2591 * ($largura - $cheio))
-    $linha = ('  [{0}] {1}/{2}  {3}' -f $barra, $atual, $total, $texto)
+    if ($atual -le 1) { $script:InicioBarra = Get-Date }
+    $passados = ((Get-Date) - $script:InicioBarra).TotalSeconds
+    $estimativa = ''
+    if ($atual -gt 1 -and $passados -ge 2) {
+        $resta = $passados / ($atual - 1) * ($total - $atual + 1)
+        $estimativa = if ($resta -lt 60) { ' ~{0:N0} s' -f [math]::Max(1, $resta) } else { ' ~{0:N0} min' -f [math]::Ceiling($resta / 60) }
+    }
+    $linha = ('  [{0}] {1}/{2}{3}  {4}' -f $barra, $atual, $total, $estimativa, $texto)
     Write-Host ("`r" + $linha.PadRight(78).Substring(0, 78)) -NoNewline -ForegroundColor DarkCyan
     $script:BarraAtiva = $true
 }
@@ -86,34 +96,60 @@ function Pausar { Limpar-Linha; Write-Host ''; Read-Host 'Enter para voltar ao m
 function Obter-UsuarioLogado {
     $nome = (Get-CimInstance Win32_ComputerSystem).UserName
     if (-not $nome) { return $null }
-    try {
-        $sid = (New-Object Security.Principal.NTAccount $nome).Translate([Security.Principal.SecurityIdentifier]).Value
-        $perfil = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction Stop).ProfileImagePath
-        return [pscustomobject]@{ Nome = $nome; Sid = $sid; Perfil = $perfil }
-    } catch {
-        return [pscustomobject]@{ Nome = $nome; Sid = $null; Perfil = $null }
+    $sid = $null
+    try { $sid = (New-Object Security.Principal.NTAccount $nome).Translate([Security.Principal.SecurityIdentifier]).Value } catch {}
+    if (-not $sid) {
+        # Contas do Entra ID (AzureAD\fulano) costumam falhar na tradução: procura entre os perfis carregados
+        # preferindo a pasta com o mesmo nome da conta; senão, o único carregado que não é o do admin do painel.
+        $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $folha = ($nome -split '\\')[-1]
+        $carregados = @(Get-CimInstance Win32_UserProfile -Filter 'Loaded = TRUE AND Special = FALSE' -ErrorAction SilentlyContinue |
+            Where-Object { $_.LocalPath -like "$env:SystemDrive\Users\*" })
+        $p = @($carregados | Where-Object { (Split-Path $_.LocalPath -Leaf) -like "$folha*" })
+        $outros = @($carregados | Where-Object { $_.SID -ne $eu })
+        if ($p.Count -eq 1) { $sid = $p[0].SID } elseif ($outros.Count -eq 1) { $sid = $outros[0].SID }
+    }
+    if (-not $sid) { return [pscustomobject]@{ Nome = $nome; Sid = $null; Perfil = $null } }
+    $perfil = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction SilentlyContinue).ProfileImagePath
+    return [pscustomobject]@{ Nome = $nome; Sid = $sid; Perfil = $perfil }
+}
+
+# Arquivos (ou, com -Pastas, subpastas) de uma pasta, recursivamente, SEM entrar em junções/links.
+# No PS 5.1 o Get-ChildItem -Recurse entra neles: uma junção dentro do Temp apontando para Documentos
+# faria a limpeza apagar arquivos de lá, e uma junção em ciclo travaria a contagem.
+function Listar-Itens([string]$caminho, [switch]$Pastas) {
+    $fila = New-Object System.Collections.Generic.Queue[string]
+    $fila.Enqueue($caminho)
+    while ($fila.Count) {
+        foreach ($i in Get-ChildItem -LiteralPath $fila.Dequeue() -Force -ErrorAction SilentlyContinue) {
+            if ($i.PSIsContainer) {
+                if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                if ($Pastas) { $i }
+                $fila.Enqueue($i.FullName)
+            } elseif (-not $Pastas) { $i }
+        }
     }
 }
 
 function Tamanho-Pasta([string]$caminho) {
-    if (-not (Test-Path $caminho)) { return 0 }
-    (Get-ChildItem $caminho -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+    if (-not (Test-Path -LiteralPath $caminho)) { return 0 }
+    [double](Listar-Itens $caminho | Measure-Object Length -Sum).Sum
 }
 
 # Apaga arquivos com mais de N dias. São 3 etapas na barra: medir, apagar, conferir.
 function Limpar-Pasta([string]$caminho, [int]$diasMinimos = 1) {
-    if (-not (Test-Path $caminho)) { Etapa "$caminho (não existe)"; Etapa '...'; Etapa '...'; return 0 }
+    if (-not (Test-Path -LiteralPath $caminho)) { Etapa "$caminho (não existe)"; Etapa '...'; Etapa '...'; return 0 }
     Etapa "Medindo $caminho..."
     $antes = Tamanho-Pasta $caminho
     $limite = (Get-Date).AddDays(-$diasMinimos)
     Etapa "Apagando arquivos em $caminho..."
-    Get-ChildItem $caminho -Recurse -Force -File -ErrorAction SilentlyContinue |
+    Listar-Itens $caminho |
         Where-Object { $_.LastWriteTime -lt $limite } |
-        Remove-Item -Force -ErrorAction SilentlyContinue
-    Get-ChildItem $caminho -Recurse -Force -Directory -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+    Listar-Itens $caminho -Pastas |
         Sort-Object { $_.FullName.Length } -Descending |
-        Where-Object { -not (Get-ChildItem $_.FullName -Force -ErrorAction SilentlyContinue) } |
-        Remove-Item -Force -ErrorAction SilentlyContinue
+        Where-Object { -not (Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue) } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
     Etapa "Conferindo $caminho..."
     return [math]::Max(0, $antes - (Tamanho-Pasta $caminho))
 }
@@ -149,7 +185,8 @@ function Limpar-Temporarios {
 function Limpeza-Avancada {
     Titulo 'Limpeza de disco avançada'
     Write-Host 'Abre a Limpeza de Disco do Windows (inclui arquivos de sistema e de atualizações).'
-    Start-Process cleanmgr.exe -ArgumentList '/d C:'
+    Write-Host 'Obs.: os itens "por usuário" da Limpeza de Disco são do admin que abriu o painel; para o usuário logado, use a limpeza de temporários.'
+    Start-Process cleanmgr.exe -ArgumentList "/d $env:SystemDrive"
     Escrever-Log 'Abriu a Limpeza de Disco'
 }
 
@@ -157,20 +194,24 @@ function Reparar-ArquivosWindows {
     Titulo 'Verificação e reparo de arquivos do Windows (SFC)'
     Aviso 'Pode levar de 10 a 20 minutos. Não feche esta janela.'
     sfc /scannow
-    Escrever-Log 'SFC /scannow executado'
+    Escrever-Log "SFC /scannow executado (código $LASTEXITCODE)"
+    if ($LASTEXITCODE -ne 0) { Aviso "O SFC terminou com código $LASTEXITCODE: leia a mensagem acima e, se não reparou, rode o DISM e depois o SFC de novo." }
 }
 
 function Reparar-ImagemWindows {
     Titulo 'Reparo da imagem do Windows (DISM)'
     Aviso 'Precisa de internet e pode levar de 15 a 30 minutos. Depois, rode o SFC de novo.'
     DISM /Online /Cleanup-Image /RestoreHealth
-    Escrever-Log 'DISM RestoreHealth executado'
+    if ($LASTEXITCODE -ne 0) { Erro "O DISM falhou (código $LASTEXITCODE). Confira a internet e tente de novo." }
+    Escrever-Log "DISM RestoreHealth executado (código $LASTEXITCODE)"
 }
 
 function Verificar-Disco {
-    Titulo 'Verificação do disco C: (somente leitura)'
-    chkdsk C: /scan
-    Escrever-Log 'chkdsk C: /scan executado'
+    Titulo "Verificação do disco $env:SystemDrive (somente leitura)"
+    chkdsk $env:SystemDrive /scan
+    # 0 = sem erros; 1 = erros corrigidos; 2 = limpeza feita; 3 = não conseguiu verificar ou achou erros a corrigir.
+    if ($LASTEXITCODE -ge 3) { Aviso "O chkdsk encontrou problemas ou não conseguiu verificar (código $LASTEXITCODE). Faça backup e veja a saúde do disco." }
+    Escrever-Log "chkdsk $env:SystemDrive /scan executado (código $LASTEXITCODE)"
 }
 
 function Saude-Disco {
@@ -268,22 +309,36 @@ function Criar-PontoRestauracao {
 }
 
 # Primeiro executável de uma linha de comando do registro (ex.: '"C:\x\a.exe" /min' -> 'C:\x\a.exe').
-function Executavel-DoComando([string]$comando) {
-    $cmd = [Environment]::ExpandEnvironmentVariables($comando).Trim()
+# $perfil = pasta do usuário dono da entrada: as variáveis do perfil (%APPDATA%, %LOCALAPPDATA%...) são
+# trocadas pelas dele, porque o painel roda como admin e as do processo apontam para o perfil do admin.
+function Executavel-DoComando([string]$comando, [string]$perfil) {
+    $cmd = $comando
+    if ($perfil) {
+        $cmd = $cmd -replace '%USERPROFILE%', $perfil -replace '%LOCALAPPDATA%', "$perfil\AppData\Local" `
+                    -replace '%APPDATA%', "$perfil\AppData\Roaming" -replace '%TEMP%|%TMP%', "$perfil\AppData\Local\Temp"
+    }
+    $cmd = [Environment]::ExpandEnvironmentVariables($cmd).Trim()
     if ($cmd -match '^"([^"]+)"') { return $Matches[1] }
-    if ($cmd -match '^(.+?\.(exe|com|bat|cmd|vbs|ps1))(\s|,|$)') { return $Matches[1] }
+    if ($cmd -match '^(.+?\.(exe|com|bat|cmd|vbs|vbe|js|wsf|ps1|msi|dll|lnk|url|hta|scr|cpl|msc|jar))(\s|,|$)') { return $Matches[1] }
     return ($cmd -split '\s+')[0]
 }
 
-# Só acusa como quebrado o que aponta para um caminho completo que não existe.
-# Comandos sem caminho (ex.: MsiExec.exe, rundll32) são considerados ok.
-function Caminho-Ausente([string]$comando) {
+# Só acusa como quebrado o que aponta, com certeza, para um arquivo local que não existe.
+# Na dúvida, NÃO acusa: comandos sem caminho (MsiExec.exe, rundll32), variável de perfil sem dono conhecido,
+# caminho sem extensão (ex.: C:\Program Files\App sem aspas), rede (\\servidor), pendrive/HD desconectado,
+# unidade mapeada (o admin não enxerga as do usuário) ou disco travado pelo BitLocker.
+function Caminho-Ausente([string]$comando, [string]$perfil) {
     if (-not $comando) { return $false }
-    $exe = Executavel-DoComando $comando
+    if (-not $perfil -and $comando -match '%(USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|HOMEPATH)%') { return $false }
+    $exe = Executavel-DoComando $comando $perfil
     try {
-        if (-not [IO.Path]::IsPathRooted($exe)) { return $false }
+        if ($exe -match '%' -or -not [IO.Path]::IsPathRooted($exe)) { return $false }
+        if ($exe -like '\\*') { return $false }
+        if (-not [IO.Path]::GetExtension($exe)) { return $false }
         # Aliases de apps da Store (WindowsApps) são stubs que o Test-Path não enxerga: não acusar.
         if ($exe -like '*\WindowsApps\*') { return $false }
+        $disco = New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($exe))
+        if (-not $disco.IsReady -or $disco.DriveType -ne [IO.DriveType]::Fixed) { return $false }
         return -not (Test-Path -LiteralPath $exe)
     } catch { return $false }
 }
@@ -301,6 +356,8 @@ function Corrigir-Registro {
     $raizes = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion')
     if ($usuario -and $usuario.Sid -and (Test-Path "Registry::HKEY_USERS\$($usuario.Sid)")) {
         $raizes += "Registry::HKEY_USERS\$($usuario.Sid)\Software\Microsoft\Windows\CurrentVersion"
+    } else {
+        Aviso 'Usuário logado não identificado: as entradas do perfil dele não serão verificadas.'
     }
 
     $achados = New-Object System.Collections.Generic.List[object]
@@ -308,6 +365,7 @@ function Corrigir-Registro {
     foreach ($raiz in $raizes) {
         $onde = if ($raiz -like 'Registry::HKEY_USERS*') { 'do usuário logado' } elseif ($raiz -like '*WOW6432Node*') { 'de 32 bits' } else { 'do computador' }
         Etapa "Verificando entradas $onde..."
+        $perfil = if ($raiz -like 'Registry::HKEY_USERS*') { $usuario.Perfil } else { $null }
         foreach ($sub in 'Run', 'RunOnce') {
             $chave = "$raiz\$sub"
             $item = Get-Item -LiteralPath $chave -ErrorAction SilentlyContinue
@@ -315,8 +373,8 @@ function Corrigir-Registro {
             foreach ($nome in $item.GetValueNames()) {
                 if (-not $nome) { continue }
                 $valor = "$($item.GetValue($nome))"
-                if (Caminho-Ausente $valor) {
-                    $achados.Add([pscustomobject]@{ Tipo = 'Inicialização'; Nome = $nome; Arquivo = (Executavel-DoComando $valor); Chave = $chave; Valor = $nome })
+                if (Caminho-Ausente $valor $perfil) {
+                    $achados.Add([pscustomobject]@{ Tipo = 'Inicialização'; Nome = $nome; Arquivo = (Executavel-DoComando $valor $perfil); Chave = $chave; Valor = $nome })
                 }
             }
         }
@@ -324,15 +382,15 @@ function Corrigir-Registro {
             $p = Get-ItemProperty -LiteralPath $app.PSPath -ErrorAction SilentlyContinue
             if (-not ($p.DisplayName -and $p.UninstallString)) { continue }
             if ($p.InstallLocation -and (Test-Path -LiteralPath $p.InstallLocation -ErrorAction SilentlyContinue)) { continue }
-            if (Caminho-Ausente $p.UninstallString) {
-                $achados.Add([pscustomobject]@{ Tipo = 'Programa fantasma'; Nome = $p.DisplayName; Arquivo = (Executavel-DoComando $p.UninstallString); Chave = ($app.PSPath -replace '^Microsoft\.PowerShell\.Core\\Registry::HKEY_LOCAL_MACHINE\\', 'HKLM:\' -replace '^Microsoft\.PowerShell\.Core\\Registry::', 'Registry::'); Valor = $null })
+            if (Caminho-Ausente $p.UninstallString $perfil) {
+                $achados.Add([pscustomobject]@{ Tipo = 'Programa fantasma'; Nome = $p.DisplayName; Arquivo = (Executavel-DoComando $p.UninstallString $perfil); Chave = ($app.PSPath -replace '^Microsoft\.PowerShell\.Core\\Registry::HKEY_LOCAL_MACHINE\\', 'HKLM:\' -replace '^Microsoft\.PowerShell\.Core\\Registry::', 'Registry::'); Valor = $null })
             }
         }
     }
 
     if ($achados.Count -eq 0) {
         Ok 'Nenhuma entrada quebrada encontrada no registro.'
-        Write-Host 'Se o Windows está com erros de sistema, use as opções 3 (SFC) e 4 (DISM).'
+        Write-Host 'Se o Windows está com erros de sistema, use as opções de SFC e DISM.'
         Escrever-Log 'Registro: nenhuma entrada quebrada'
         return
     }
@@ -370,7 +428,8 @@ function Corrigir-Registro {
     foreach ($a in $achados) {
         Etapa "Removendo $($a.Nome)..."
         try {
-            if ($a.Valor) { Remove-ItemProperty -LiteralPath $a.Chave -Name $a.Valor -ErrorAction Stop }
+            # -Name aceita curingas (* ? [ ]): escapa para remover só o valor com esse nome exato.
+            if ($a.Valor) { Remove-ItemProperty -LiteralPath $a.Chave -Name ([Management.Automation.WildcardPattern]::Escape($a.Valor)) -ErrorAction Stop }
             else { Remove-Item -LiteralPath $a.Chave -Recurse -Force -ErrorAction Stop }
             $removidos++
         } catch { Erro "$($a.Nome): $($_.Exception.Message)" }
@@ -625,16 +684,18 @@ function Sincronizar-Horario {
 
 function Reset-Rede {
     Titulo 'Reset de rede (IP, Winsock e DNS)'
-    Aviso 'O PC perde a rede por alguns segundos e precisa REINICIAR no final.'
+    Aviso 'O reset vale depois de REINICIAR o PC. Acesso remoto (AnyDesk, Assistência Rápida, RDP) cai no reinício.'
+    if ($env:SESSIONNAME -like 'RDP-*') { Aviso 'Você está numa Área de Trabalho Remota: só reinicie se tiver outro jeito de voltar ao PC.' }
     if (-not (Confirmar 'Continuar?')) { return }
-    Iniciar-Etapas 5
-    Etapa 'Liberando o IP...';            ipconfig /release 2>&1 | Out-Null
+    # Sem "ipconfig /release": derrubaria agora a conexão de quem está atendendo remotamente.
+    Iniciar-Etapas 3
+    $falhas = @()
     Etapa 'Limpando o cache de DNS...';   ipconfig /flushdns 2>&1 | Out-Null
-    Etapa 'Redefinindo o Winsock...';     netsh winsock reset 2>&1 | Out-Null
-    Etapa 'Redefinindo o TCP/IP...';      netsh int ip reset 2>&1 | Out-Null
-    Etapa 'Pedindo um IP novo...';        ipconfig /renew 2>&1 | Out-Null
-    Ok 'Rede redefinida. Reinicie o computador para concluir.'
-    Escrever-Log 'Reset de rede'
+    Etapa 'Redefinindo o Winsock...';     netsh winsock reset 2>&1 | Out-Null; if ($LASTEXITCODE -ne 0) { $falhas += 'Winsock' }
+    Etapa 'Redefinindo o TCP/IP...';      netsh int ip reset (Join-Path $PastaTI 'reset-ip.log') 2>&1 | Out-Null; if ($LASTEXITCODE -ne 0) { $falhas += 'TCP/IP' }
+    if ($falhas.Count) { Aviso "Não foi possível redefinir: $($falhas -join ', ')." }
+    else { Ok 'Rede redefinida. Reinicie o computador para concluir.' }
+    Escrever-Log "Reset de rede$(if ($falhas.Count) { " (falhou: $($falhas -join ', '))" })"
 }
 
 function Info-Rede {
@@ -694,9 +755,15 @@ function Testar-Conexao {
     foreach ($t in $testes) {
         Etapa "Testando $($t.Nome)..."
         if (-not $t.Alvo) { Erro "$($t.Nome): sem gateway (cabo/Wi-Fi desconectado?)"; continue }
+        if ($t.Alvo -like 'suaempresa*') { Aviso "$($t.Nome): endereço não configurado no início do PainelTI.ps1 (pulado)."; continue }
         if ($t.Porta) { $ok = Testar-Porta $t.Alvo $t.Porta }
-        else { $ok = Testar-Ping $t.Alvo }
-        if ($ok) { Ok "$($t.Nome)" } else { Erro "$($t.Nome) não respondeu" }
+        else {
+            # Muitas redes bloqueiam ping: para a internet, tenta também a porta 53 (DNS do Google).
+            $ok = (Testar-Ping $t.Alvo) -or ($t.Alvo -eq '8.8.8.8' -and (Testar-Porta $t.Alvo 53))
+        }
+        if ($ok) { Ok "$($t.Nome)" }
+        elseif ($t.Nome -like 'Roteador*') { Erro "$($t.Nome) não respondeu ao ping (alguns roteadores bloqueiam ping: confira os testes seguintes)" }
+        else { Erro "$($t.Nome) não respondeu" }
     }
     Write-Host ''
     Write-Host 'Leitura: falhou o roteador = problema no cabo/Wi-Fi; roteador ok e internet não = link da operadora;'
@@ -718,9 +785,20 @@ function Limpar-FilaImpressao {
     Titulo 'Limpar fila de impressão travada'
     Iniciar-Etapas 3
     Etapa 'Parando o serviço de impressão...'
-    Stop-Service Spooler -Force
+    $spooler = Get-Service Spooler -ErrorAction SilentlyContinue
+    if (-not $spooler) { Erro 'O serviço de impressão (Spooler) não existe neste PC.'; return }
+    try {
+        Stop-Service Spooler -Force -NoWait -ErrorAction Stop
+        $spooler.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+    } catch {
+        # Spooler preso ao parar (comum com driver ruim): encerra o processo à força.
+        Stop-Process -Name spoolsv -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+    }
+    if ((Get-Service Spooler).Status -ne 'Stopped') { Erro 'Não consegui parar o serviço de impressão. Nada foi apagado.'; return }
     Etapa 'Apagando os trabalhos travados...'
-    Remove-Item "$env:windir\System32\spool\PRINTERS\*" -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath "$env:windir\System32\spool\PRINTERS" -File -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
     Etapa 'Iniciando o serviço de impressão...'
     Start-Service Spooler
     if ((Get-Service Spooler).Status -eq 'Running') { Ok 'Fila limpa e serviço de impressão reiniciado.' }
@@ -732,7 +810,8 @@ function Listar-Impressoras {
     Titulo 'Impressoras instaladas'
     Iniciar-Etapas 1
     Etapa 'Lendo as impressoras...'
-    $impressoras = Get-Printer | Select-Object Name, PrinterStatus, PortName, Default
+    try { $impressoras = Get-Printer -ErrorAction Stop | Select-Object Name, PrinterStatus, PortName, Default }
+    catch { Limpar-Linha; Erro "Não foi possível listar as impressoras: $($_.Exception.Message)"; return }
     Limpar-Linha
     $impressoras | Format-Table -AutoSize | Out-Host
     Escrever-Log 'Listou impressoras'
@@ -749,7 +828,7 @@ function Info-Sistema {
     $bios = Get-CimInstance Win32_BIOS
     Etapa 'Lendo o hardware...'
     $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
-    $c = Get-Volume -DriveLetter C
+    $c = Get-Volume -DriveLetter $env:SystemDrive.TrimEnd(':')
     Etapa 'Lendo o usuário logado...'
     $usuario = Obter-UsuarioLogado
     Limpar-Linha
@@ -761,11 +840,11 @@ function Info-Sistema {
         Windows        = "$($so.Caption) ($($so.Version))"
         Processador    = $cpu.Name.Trim()
         Memoria        = '{0:N0} GB' -f ($pc.TotalPhysicalMemory / 1GB)
-        DiscoC         = '{0:N0} GB livres de {1:N0} GB' -f ($c.SizeRemaining / 1GB), ($c.Size / 1GB)
+        DiscoWindows   = '{0:N0} GB livres de {1:N0} GB' -f ($c.SizeRemaining / 1GB), ($c.Size / 1GB)
         LigadoDesde    = $so.LastBootUpTime
         DiasLigado     = [math]::Round(((Get-Date) - $so.LastBootUpTime).TotalDays, 1)
     } | Format-List | Out-Host
-    if ((((Get-Date) - $so.LastBootUpTime).TotalDays) -gt 7) { Aviso 'Ligado há mais de 7 dias: peça para reiniciar.' }
+    if ((((Get-Date) - $so.LastBootUpTime).TotalDays) -gt 7) { Aviso 'Ligado há mais de 7 dias: peça para REINICIAR (desligar e ligar não zera com a Inicialização rápida ativa).' }
     Escrever-Log 'Consultou informações do sistema'
 }
 
@@ -832,11 +911,11 @@ function Especificacoes-Computador {
 
     Passo 'discos'
     Sec 'ARMAZENAMENTO'
-    $saudes = @{ 'Healthy' = 'boa'; 'Warning' = 'ATENÇÃO'; 'Unhealthy' = 'RUIM' }
+    $saudes = @{ 'Healthy' = 'boa'; 'Warning' = 'ATENÇÃO'; 'Unhealthy' = 'RUIM'; 'Unknown' = 'não informada' }
     foreach ($d in Get-PhysicalDisk -ErrorAction SilentlyContinue) {
         $saude = if ($saudes.ContainsKey("$($d.HealthStatus)")) { $saudes["$($d.HealthStatus)"] } else { "$($d.HealthStatus)" }
         Item 'Disco' ('{0} | {1} {2} | {3} | saúde: {4}' -f $d.FriendlyName, $d.MediaType, $d.BusType, (GB $d.Size), $saude)
-        if ($saude -ne 'boa') { $linhas.Add('  [!] Disco com problema de saúde: faça backup e avalie a troca.') }
+        if ("$($d.HealthStatus)" -in 'Warning', 'Unhealthy') { $linhas.Add('  [!] Disco com problema de saúde: faça backup e avalie a troca.') }
     }
     foreach ($v in Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.Size -gt 0 }) {
         $pct = 100 * [double]$v.SizeRemaining / [double]$v.Size
@@ -989,7 +1068,7 @@ function Diagnostico-Lentidao {
         if ($fisico) {
             $tipo = switch ("$($fisico.MediaType)") { 'HDD' { 'HD mecânico' } 'SSD' { 'SSD' } default { 'não informado' } }
             Resultado ("$($fisico.MediaType)" -eq 'HDD') "Disco do Windows: $tipo ($($fisico.FriendlyName))" 'Windows num HD mecânico: trocar por SSD é o que mais acelera o PC.'
-            Resultado ("$($fisico.HealthStatus)" -notin 'Healthy', '') "Saúde do disco: $($fisico.HealthStatus)" 'Disco com problema de saúde: faça backup e veja "Saúde do disco (HD/SSD)".'
+            Resultado ("$($fisico.HealthStatus)" -in 'Warning', 'Unhealthy') "Saúde do disco: $($fisico.HealthStatus)" 'Disco com problema de saúde: faça backup e veja "Saúde do disco (HD/SSD)".'
         }
         $vol = Get-Volume -DriveLetter $letra
         $livrePct = [math]::Round(100 * $vol.SizeRemaining / $vol.Size)
@@ -1065,7 +1144,8 @@ function Monitor-Recursos {
 # Eventos de um provedor no log; lista vazia se não houver nenhum (Get-WinEvent dá erro nesse caso).
 function Buscar-Eventos([string]$log, [string[]]$provedores, [int[]]$ids, [datetime]$desde) {
     foreach ($p in $provedores) {
-        try { Get-WinEvent -FilterHashtable @{ LogName = $log; ProviderName = $p; Id = $ids; StartTime = $desde } -ErrorAction Stop }
+        # -MaxEvents: um programa travando em loop gera milhares de eventos e deixaria o relatório lento.
+        try { Get-WinEvent -FilterHashtable @{ LogName = $log; ProviderName = $p; Id = $ids; StartTime = $desde } -MaxEvents 500 -ErrorAction Stop }
         catch {}
     }
 }
@@ -1202,7 +1282,7 @@ function Identificar-Dispositivo($ids) {
     foreach ($id in $ids) {
         if (-not $fab -and $id -match '(?:VEN|VID)_([0-9A-F]{4})') { $fab = $FabricantesPci[$Matches[1].ToUpper()]; if (-not $fab) { $fab = "código $($Matches[1].ToUpper())" } }
         if (-not $tipo) {
-            if ($id -match '^PCI\\CC_([0-9A-F]{4})') { $tipo = $TiposPci[$Matches[1].ToUpper()] }
+            if ($id -match '^PCI\\.*(?:\\|&)CC_([0-9A-F]{4})') { $tipo = $TiposPci[$Matches[1].ToUpper()] }
             elseif ($id -match '^USB\\Class_([0-9A-F]{2})') { $tipo = $TiposUsb[$Matches[1].ToUpper()] }
             elseif ($id -match '^HDAUDIO\\FUNC_01') { $tipo = 'som (áudio HD)' }
             elseif ($id -match '^HDAUDIO\\FUNC_02') { $tipo = 'modem no chip de som' }
@@ -1286,12 +1366,16 @@ function Atualizar-Drivers {
     Aviso 'A busca pode levar alguns minutos.'
     Iniciar-Etapas 1
     Etapa 'Procurando drivers no Windows Update...'
+    $wu = Get-Service wuauserv -ErrorAction SilentlyContinue
+    if (-not $wu -or $wu.StartType -eq 'Disabled') { Limpar-Linha; Erro 'O serviço do Windows Update está desativado neste PC.'; return }
+    $politica = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -ErrorAction SilentlyContinue
     $sessao = New-Object -ComObject Microsoft.Update.Session
     $busca = $sessao.CreateUpdateSearcher()
     try { $resultado = $busca.Search("IsInstalled=0 and Type='Driver' and IsHidden=0") }
     catch { Erro "Não foi possível consultar o Windows Update: $($_.Exception.Message)"; return }
     if ($resultado.Updates.Count -eq 0) {
-        Ok 'Nenhum driver novo disponível. Todos os drivers estão em dia pelo Windows Update.'
+        if ($politica.ExcludeWUDriversInQualityUpdate -eq 1) { Aviso 'Uma política da empresa (GPO/Intune) bloqueia drivers pelo Windows Update: a busca sempre vem vazia.' }
+        else { Ok 'Nenhum driver novo disponível. Todos os drivers estão em dia pelo Windows Update.' }
         Escrever-Log 'Drivers: nenhum disponível'
         return
     }
@@ -1311,10 +1395,16 @@ function Atualizar-Drivers {
     }
     Iniciar-Etapas 2
     Etapa "Baixando $i driver(s)..."
-    $baixar = $sessao.CreateUpdateDownloader(); $baixar.Updates = $lista; [void]$baixar.Download()
-    Etapa "Instalando $i driver(s)..."
-    $instalar = $sessao.CreateUpdateInstaller(); $instalar.Updates = $lista
-    $fim = $instalar.Install()
+    try {
+        $baixar = $sessao.CreateUpdateDownloader(); $baixar.Updates = $lista; [void]$baixar.Download()
+        Etapa "Instalando $i driver(s)..."
+        $instalar = $sessao.CreateUpdateInstaller(); $instalar.Updates = $lista
+        $fim = $instalar.Install()
+    } catch {
+        Erro "O Windows Update falhou: $($_.Exception.Message)"
+        Escrever-Log "Drivers: falha no Windows Update ($($_.Exception.Message))"
+        return
+    }
     Limpar-Linha
     $codigos = @{ 2 = 'instalado'; 3 = 'instalado com avisos'; 4 = 'falhou'; 5 = 'cancelado' }
     for ($n = 0; $n -lt $lista.Count; $n++) {
@@ -1377,7 +1467,7 @@ function Backup-Drivers {
     Etapa 'Copiando os drivers (pode levar alguns minutos)...'
     try { Export-WindowsDriver -Online -Destination $destino -ErrorAction Stop | Out-Null }
     catch { Erro "Falha no backup: $($_.Exception.Message)"; return }
-    $total = @(Get-ChildItem $destino -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue).Count
+    $total = @(Get-ChildItem -LiteralPath $destino -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue).Count
     Ok "$total driver(s) salvos em $destino"
     Registrar-Backup $destino
     Write-Host 'Para colocar de volta depois de formatar: opção "Restaurar drivers de um backup".'
@@ -1395,7 +1485,8 @@ function Registrar-Backup([string]$pasta) {
     if ($jaProcurados -contains $pai) { return }        # a busca normal já olha nesses lugares
     try {
         New-Item -ItemType Directory -Path (Split-Path $indice) -Force | Out-Null
-        Add-Content -Path $indice -Value $pasta.Substring(2) -Encoding UTF8 -ErrorAction Stop
+        # UTF-8 sem BOM: o Add-Content do PS 5.1 pode inserir BOM no meio do arquivo.
+        [IO.File]::AppendAllText($indice, $pasta.Substring(2) + "`r`n", (New-Object Text.UTF8Encoding $false))
     } catch { Aviso "Não foi possível registrar o backup em $indice; na restauração, use P para achar a pasta." }
 }
 
@@ -1407,17 +1498,18 @@ function Procurar-Backups([string]$prefixo) {
     foreach ($d in Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2 OR DriveType=3') {
         $raizes += (Join-Path ($d.DeviceID + '\') 'PainelTI'), ($d.DeviceID + '\')
         $indice = Join-Path ($d.DeviceID + '\') 'PainelTI\backups.txt'
-        if (Test-Path $indice) {
-            foreach ($linha in Get-Content $indice -Encoding UTF8 -ErrorAction SilentlyContinue) {
-                $caminho = $d.DeviceID + $linha.Trim()
-                if ($linha.Trim() -and (Split-Path $caminho -Leaf) -like "$prefixo*" -and (Test-Path $caminho -PathType Container)) {
-                    $registrados += Get-Item $caminho
+        if (Test-Path -LiteralPath $indice) {
+            foreach ($linha in Get-Content -LiteralPath $indice -Encoding UTF8 -ErrorAction SilentlyContinue) {
+                $rel = $linha.Trim([char]0xFEFF, ' ', "`t")
+                $caminho = $d.DeviceID + $rel
+                if ($rel -and (Split-Path $caminho -Leaf) -like "$prefixo*" -and (Test-Path -LiteralPath $caminho -PathType Container)) {
+                    $registrados += Get-Item -LiteralPath $caminho
                 }
             }
         }
     }
-    $achados = $raizes | Where-Object { Test-Path $_ } | ForEach-Object {
-        Get-ChildItem $_ -Directory -Filter "$prefixo*" -ErrorAction SilentlyContinue
+    $achados = $raizes | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object {
+        Get-ChildItem -LiteralPath $_ -Directory -Filter "$prefixo*" -ErrorAction SilentlyContinue
     }
     @($achados) + $registrados | Where-Object { $_ } |
         Sort-Object FullName -Unique | Sort-Object LastWriteTime -Descending
@@ -1459,12 +1551,12 @@ function Escolher-Backup([string]$prefixo) {
         if (-not $origem) { Aviso 'Nenhuma pasta escolhida.'; return $null }
     } elseif ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $backups.Count) { $origem = $backups[[int]$r - 1].FullName }
     else { $origem = $r }
-    if (-not (Test-Path $origem -PathType Container)) { Erro "Pasta não encontrada: $origem"; return $null }
+    if (-not (Test-Path -LiteralPath $origem -PathType Container)) { Erro "Pasta não encontrada: $origem"; return $null }
 
     if ((Split-Path $origem -Leaf) -notlike "$prefixo*") {
         Iniciar-Etapas 1
         Etapa "Procurando backups em $origem..."
-        $dentro = @(Get-ChildItem $origem -Directory -Filter "$prefixo*" -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+        $dentro = @(Get-ChildItem -LiteralPath $origem -Directory -Filter "$prefixo*" -Recurse -Depth 3 -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending)
         Limpar-Linha
         if ($dentro.Count -eq 1) {
@@ -1486,8 +1578,10 @@ function Restaurar-Drivers {
     Titulo 'Restaurar drivers de um backup'
     $origem = Escolher-Backup 'Drivers_'
     if (-not $origem) { return }
+    # Raiz de disco (ex.: E:\) pegaria todo .inf do disco, inclusive de outras instalações do Windows.
+    if ($origem.TrimEnd('\') -match '^[A-Za-z]:$') { Erro 'Escolha a pasta do backup (Drivers_...), não a raiz do disco.'; return }
 
-    $infs = @(Get-ChildItem $origem -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue)
+    $infs = @(Get-ChildItem -LiteralPath $origem -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue)
     if (-not $infs.Count) { Erro "Nenhum driver (.inf) em $origem"; return }
     if ((Split-Path $origem -Leaf) -match '^Drivers_(.+)_\d{4}-\d{2}-\d{2}$' -and $Matches[1] -ne $env:COMPUTERNAME) {
         Aviso "Backup feito no PC $($Matches[1]). Só restaure se for o mesmo modelo de computador."
@@ -1574,7 +1668,7 @@ function Escolher-Usuario {
 function Pasta-DoUsuario($usuario, $pasta) {
     $caminho = $null
     $chave = "Registry::HKEY_USERS\$($usuario.Sid)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
-    if ($usuario.Sid -and (Test-Path $chave)) { $caminho = (Get-ItemProperty $chave -ErrorAction SilentlyContinue).($pasta.Valor) }
+    if ($usuario.Sid -and (Test-Path -LiteralPath $chave)) { $caminho = (Get-ItemProperty $chave -ErrorAction SilentlyContinue).($pasta.Valor) }
     if (-not $caminho) { return Join-Path $usuario.Perfil $pasta.Padrao }
     $caminho = $caminho -replace '%USERPROFILE%', $usuario.Perfil
     [Environment]::ExpandEnvironmentVariables($caminho)
@@ -1582,9 +1676,9 @@ function Pasta-DoUsuario($usuario, $pasta) {
 
 # Pastas de perfil do navegador (Default, Profile 1...) que têm favoritos.
 function Perfis-Navegador([string]$userData) {
-    if (-not (Test-Path $userData)) { return @() }
-    @(Get-ChildItem $userData -Directory -ErrorAction SilentlyContinue |
-        Where-Object { ($_.Name -eq 'Default' -or $_.Name -like 'Profile *') -and (Test-Path (Join-Path $_.FullName 'Bookmarks')) })
+    if (-not (Test-Path -LiteralPath $userData)) { return @() }
+    @(Get-ChildItem -LiteralPath $userData -Directory -ErrorAction SilentlyContinue |
+        Where-Object { ($_.Name -eq 'Default' -or $_.Name -like 'Profile *') -and (Test-Path -LiteralPath (Join-Path $_.FullName 'Bookmarks')) })
 }
 
 # Copia uma pasta com o robocopy. /XO = não sobrescreve arquivo mais novo no destino (usado na restauração).
@@ -1620,20 +1714,20 @@ function Backup-DadosUsuario {
     foreach ($p in $PastasUsuario) {
         Etapa "Medindo $($p.Nome)..."
         $caminho = Pasta-DoUsuario $usuario $p
-        if (-not (Test-Path $caminho)) { continue }
+        if (-not (Test-Path -LiteralPath $caminho)) { Aviso "$($p.Nome): pasta não encontrada ($caminho)"; continue }
         if ($caminho -match '\\OneDrive') { $naNuvem += [pscustomobject]@{ Nome = $p.Nome; Origem = $caminho }; continue }
         $itens.Add([pscustomobject]@{ Tipo = 'Pasta'; Nome = $p.Nome; Origem = $caminho; Tamanho = (Tamanho-Pasta $caminho) })
     }
     Etapa 'Procurando favoritos dos navegadores...'
-    $favoritos = foreach ($n in $Navegadores) {
+    # @(...) em volta: sem nenhum perfil, fica lista vazia (e não um item nulo).
+    $favoritos = @(foreach ($n in $Navegadores) {
         foreach ($perfil in Perfis-Navegador (Join-Path $usuario.Perfil "AppData\Local\$($n.Pasta)")) {
             [pscustomobject]@{ Navegador = $n.Nome; Perfil = $perfil.Name; Arquivo = (Join-Path $perfil.FullName 'Bookmarks') }
         }
-    }
-    $favoritos = @($favoritos)
+    })
     Etapa 'Procurando assinaturas do Outlook...'
     $assinaturas = Join-Path $usuario.Perfil 'AppData\Roaming\Microsoft\Signatures'
-    $temAssinaturas = Test-Path $assinaturas
+    $temAssinaturas = Test-Path -LiteralPath $assinaturas
     Limpar-Linha
 
     Write-Host ''
@@ -1654,7 +1748,7 @@ function Backup-DadosUsuario {
     Write-Host ''
     $wifi = (Get-Service WlanSvc -ErrorAction SilentlyContinue) -and
         (Confirmar 'Incluir as redes Wi-Fi salvas? (as senhas ficam em texto no backup: guarde o pendrive com cuidado)')
-    $impressoras = (Test-Path $PrintBrm) -and (Confirmar 'Incluir as impressoras instaladas (com drivers)?')
+    $impressoras = (Test-Path -LiteralPath $PrintBrm) -and (Confirmar 'Incluir as impressoras instaladas (com drivers)?')
 
     $total = ($itens | Measure-Object Tamanho -Sum).Sum
     Write-Host ''
@@ -1667,6 +1761,9 @@ function Backup-DadosUsuario {
 
     $nomeUsuario = Split-Path $usuario.Perfil -Leaf
     $destino = Join-Path $base ("Dados_{0}_{1}_{2:yyyy-MM-dd}" -f $nomeUsuario, $env:COMPUTERNAME, (Get-Date))
+    # O backup não pode ficar dentro de uma pasta que está sendo copiada (o robocopy copiaria o próprio backup).
+    $dentro = $itens | Where-Object { $destino.StartsWith($_.Origem.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+    if ($dentro) { Erro "O destino fica dentro de $($dentro.Nome) ($($dentro.Origem)). Escolha outra pasta."; return }
     New-Item -ItemType Directory -Path $destino -Force | Out-Null
     $log = Join-Path $destino 'copia.log'
     $falhas = @()
@@ -1677,10 +1774,12 @@ function Backup-DadosUsuario {
         if (-not (Copiar-Pasta $i.Origem (Join-Path $destino "Pastas\$($i.Nome)") $log)) { $falhas += $i.Nome }
     }
     Etapa 'Copiando favoritos e assinaturas...'
+    $favoritosOk = @()
     foreach ($f in $favoritos) {
         $pasta = Join-Path $destino "Navegadores\$($f.Navegador)\$($f.Perfil)"
         New-Item -ItemType Directory -Path $pasta -Force | Out-Null
-        Copy-Item $f.Arquivo $pasta -Force -ErrorAction SilentlyContinue
+        try { Copy-Item -LiteralPath $f.Arquivo -Destination $pasta -Force -ErrorAction Stop; $favoritosOk += $f }
+        catch { $falhas += "Favoritos $($f.Navegador)\$($f.Perfil)" }
     }
     if ($temAssinaturas -and -not (Copiar-Pasta $assinaturas (Join-Path $destino 'Assinaturas') $log)) { $falhas += 'Assinaturas' }
     Etapa 'Salvando a lista de programas instalados...'
@@ -1691,7 +1790,7 @@ function Backup-DadosUsuario {
         New-Item -ItemType Directory -Path $pastaWifi -Force | Out-Null
         # Start-Process com a linha pronta: o netsh precisa de folder="..." com as aspas literais.
         Start-Process netsh.exe -ArgumentList "wlan export profile key=clear folder=`"$pastaWifi`"" -Wait -WindowStyle Hidden
-        $wifi = @(Get-ChildItem $pastaWifi -Filter *.xml -ErrorAction SilentlyContinue).Count -gt 0
+        $wifi = @(Get-ChildItem -LiteralPath $pastaWifi -Filter *.xml -ErrorAction SilentlyContinue).Count -gt 0
     }
     Etapa 'Exportando impressoras (pode demorar)...'
     if ($impressoras) {
@@ -1705,7 +1804,7 @@ function Backup-DadosUsuario {
         PC           = $env:COMPUTERNAME
         Data         = (Get-Date).ToString('yyyy-MM-dd HH:mm')
         Pastas       = @($itens | Where-Object { $falhas -notcontains $_.Nome } | ForEach-Object Nome)
-        Favoritos    = @($favoritos | ForEach-Object { "$($_.Navegador)\$($_.Perfil)" })
+        Favoritos    = @($favoritosOk | ForEach-Object { "$($_.Navegador)\$($_.Perfil)" })
         Assinaturas  = [bool]($temAssinaturas -and $falhas -notcontains 'Assinaturas')
         WiFi         = [bool]$wifi
         Impressoras  = [bool]$impressoras
@@ -1724,8 +1823,8 @@ function Restaurar-DadosUsuario {
     $origem = Escolher-Backup 'Dados_'
     if (-not $origem) { return }
     $resumo = Join-Path $origem 'backup.json'
-    if (-not (Test-Path $resumo)) { Erro "Não é um backup de dados do painel (falta backup.json em $origem)."; return }
-    $b = Get-Content $resumo -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not (Test-Path -LiteralPath $resumo)) { Erro "Não é um backup de dados do painel (falta backup.json em $origem)."; return }
+    $b = Get-Content -LiteralPath $resumo -Raw -Encoding UTF8 | ConvertFrom-Json
     Write-Host ''
     Write-Host "Backup de $($b.Usuario), PC $($b.PC), feito em $($b.Data)"
     Write-Host "  Pastas: $(@($b.Pastas) -join ', ')"
@@ -1753,12 +1852,12 @@ function Restaurar-DadosUsuario {
         Etapa "Restaurando $nome..."
         $def = $PastasUsuario | Where-Object { $_.Nome -eq $nome } | Select-Object -First 1
         $de = Join-Path $origem "Pastas\$nome"
-        if (-not $def -or -not (Test-Path $de)) { $falhas += $nome; continue }
+        if (-not $def -or -not (Test-Path -LiteralPath $de)) { $falhas += $nome; continue }
         if (Copiar-Pasta $de (Pasta-DoUsuario $usuario $def) $log -ManterMaisNovos) { $feitos += $nome } else { $falhas += $nome }
     }
     Etapa 'Restaurando assinaturas do Outlook...'
     $deAssin = Join-Path $origem 'Assinaturas'
-    if ($b.Assinaturas -and (Test-Path $deAssin)) {
+    if ($b.Assinaturas -and (Test-Path -LiteralPath $deAssin)) {
         if (Copiar-Pasta $deAssin (Join-Path $usuario.Perfil 'AppData\Roaming\Microsoft\Signatures') $log -ManterMaisNovos) { $feitos += 'Assinaturas' }
         else { $falhas += 'Assinaturas' }
     }
@@ -1777,28 +1876,29 @@ function Restaurar-DadosUsuario {
                 $nav, $perfil = $f -split '\\', 2
                 $def = $Navegadores | Where-Object { $_.Nome -eq $nav } | Select-Object -First 1
                 $de = Join-Path $origem "Navegadores\$f\Bookmarks"
-                if (-not $def -or -not (Test-Path $de)) { $falhas += "Favoritos $f"; continue }
+                if (-not $def -or -not (Test-Path -LiteralPath $de)) { $falhas += "Favoritos $f"; continue }
                 $para = Join-Path $usuario.Perfil "AppData\Local\$($def.Pasta)\$perfil"
                 New-Item -ItemType Directory -Path $para -Force | Out-Null
                 $atual = Join-Path $para 'Bookmarks'
-                if (Test-Path $atual) { Copy-Item $atual "$atual.antes_restauracao" -Force }   # guarda os favoritos que já existiam
-                try { Copy-Item $de $atual -Force -ErrorAction Stop; $feitos += "Favoritos $f" } catch { $falhas += "Favoritos $f" }
+                # Guarda os favoritos que já existiam, com data (uma 2ª restauração não apaga a cópia da 1ª).
+                if (Test-Path -LiteralPath $atual) { Copy-Item -LiteralPath $atual -Destination ("$atual.antes_restauracao_{0:yyyyMMdd_HHmmss}" -f (Get-Date)) -Force }
+                try { Copy-Item -LiteralPath $de -Destination $atual -Force -ErrorAction Stop; $feitos += "Favoritos $f" } catch { $falhas += "Favoritos $f" }
             }
-            Write-Host 'Favoritos antigos deste PC (se havia) ficaram como "Bookmarks.antes_restauracao". Com a sincronização ligada, o navegador junta com os da conta.'
+            Write-Host 'Favoritos antigos deste PC (se havia) ficaram como "Bookmarks.antes_restauracao_<data>". Com a sincronização ligada, o navegador junta com os da conta.'
         }
     }
 
     $pastaWifi = Join-Path $origem 'WiFi'
-    if ($b.WiFi -and (Test-Path $pastaWifi) -and (Confirmar 'Adicionar as redes Wi-Fi do backup?')) {
+    if ($b.WiFi -and (Test-Path -LiteralPath $pastaWifi) -and (Confirmar 'Adicionar as redes Wi-Fi do backup?')) {
         $ok = 0
-        foreach ($x in Get-ChildItem $pastaWifi -Filter *.xml) {
+        foreach ($x in Get-ChildItem -LiteralPath $pastaWifi -Filter *.xml) {
             $p = Start-Process netsh.exe -ArgumentList "wlan add profile filename=`"$($x.FullName)`" user=all" -Wait -PassThru -WindowStyle Hidden
             if ($p.ExitCode -eq 0) { $ok++ }
         }
         $feitos += "$ok rede(s) Wi-Fi"
     }
     $arqImp = Join-Path $origem 'Impressoras.printerExport'
-    if ($b.Impressoras -and (Test-Path $arqImp) -and (Test-Path $PrintBrm) -and (Confirmar 'Instalar as impressoras do backup?')) {
+    if ($b.Impressoras -and (Test-Path -LiteralPath $arqImp) -and (Test-Path -LiteralPath $PrintBrm) -and (Confirmar 'Instalar as impressoras do backup?')) {
         Iniciar-Etapas 1
         Etapa 'Instalando impressoras (pode demorar)...'
         & $PrintBrm -r -f $arqImp | Out-Null
@@ -1810,7 +1910,7 @@ function Restaurar-DadosUsuario {
     if ($feitos.Count) { Ok "Restaurado: $($feitos -join ', ')" }
     if ($falhas.Count) { Aviso "Com problema: $($falhas -join ', '). Detalhes em $log" }
     $programas = Join-Path $origem 'Programas instalados.txt'
-    if ((Test-Path $programas) -and (Confirmar 'Abrir a lista de programas que estavam instalados (para reinstalar)?')) { Start-Process notepad.exe -ArgumentList "`"$programas`"" }
+    if ((Test-Path -LiteralPath $programas) -and (Confirmar 'Abrir a lista de programas que estavam instalados (para reinstalar)?')) { Start-Process notepad.exe -ArgumentList "`"$programas`"" }
     Escrever-Log "Restaurou dados de $origem para $($usuario.Nome) (ok: $($feitos.Count); falhas: $($falhas.Count))"
 }
 
@@ -1835,8 +1935,10 @@ function Sincronizar-Intune {
     Etapa 'Procurando a tarefa do Intune...'
     $tarefas = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object TaskName -eq 'PushLaunch'
     if ($tarefas) {
-        $tarefas | Start-ScheduledTask
-        Ok 'Sincronização pedida. As políticas e apps chegam em alguns minutos.'
+        try {
+            $tarefas | Start-ScheduledTask -ErrorAction Stop
+            Ok 'Sincronização pedida. As políticas e apps chegam em alguns minutos.'
+        } catch { Erro "Não foi possível iniciar a sincronização: $($_.Exception.Message)" }
     } else {
         Aviso 'Este PC ainda não está no Intune (depois do Business Premium ele aparece aqui).'
     }
@@ -1855,11 +1957,17 @@ function Limpar-CacheTeams {
     ) | ForEach-Object { Join-Path $usuario.Perfil $_ }
     Iniciar-Etapas (1 + $caches.Count)
     Etapa 'Fechando o Teams...'
-    Get-Process ms-teams, Teams -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Seconds 2
+    # Só o Teams desse usuário: num PC com várias sessões, não fecha o Teams de outra pessoa.
+    $processos = @(Get-CimInstance Win32_Process -Filter "Name = 'ms-teams.exe' OR Name = 'Teams.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { -not $usuario.Sid -or (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $usuario.Sid })
+    foreach ($pr in $processos) { Stop-Process -Id $pr.ProcessId -Force -ErrorAction SilentlyContinue }
+    foreach ($pr in $processos) { Wait-Process -Id $pr.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }
     foreach ($c in $caches) {
         Etapa 'Limpando o cache...'
-        if (Test-Path $c) { Remove-Item "$c\*" -Recurse -Force -ErrorAction SilentlyContinue; Ok "Limpo: $c" }
+        if (-not (Test-Path -LiteralPath $c)) { continue }
+        Get-ChildItem -LiteralPath $c -Force -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+        $sobrou = @(Get-ChildItem -LiteralPath $c -Recurse -Force -File -ErrorAction SilentlyContinue).Count
+        if ($sobrou) { Aviso "$c : $sobrou arquivo(s) em uso não foram apagados (o Teams ainda está aberto?)." } else { Ok "Limpo: $c" }
     }
     Ok 'Peça para a pessoa abrir o Teams de novo.'
     Escrever-Log "Limpou o cache do Teams de $($usuario.Nome)"
@@ -1922,7 +2030,22 @@ function Defender-Firewall {
         Erro "Firewall não pôde ser alterado: $($_.Exception.Message)"
     }
 
-    if (-not $ligar) { Aviso 'Lembre de voltar aqui e LIGAR a proteção quando terminar o teste.' }
+    # Segurança: ao desligar, agenda a religação automática (como SYSTEM) para o PC não ficar desprotegido
+    # se a TI esquecer. Ao ligar, cancela o agendamento.
+    $tarefa = 'PainelTI - religar Defender e Firewall'
+    if ($ligar) {
+        Unregister-ScheduledTask -TaskName $tarefa -Confirm:$false -ErrorAction SilentlyContinue
+    } else {
+        try {
+            $cmd = "Set-MpPreference -DisableRealtimeMonitoring `$false; Set-NetFirewallProfile -All -Enabled True; Unregister-ScheduledTask -TaskName '$tarefa' -Confirm:`$false"
+            $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -Command `"$cmd`""
+            $quando = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(60)
+            Register-ScheduledTask -TaskName $tarefa -Action $acao -Trigger $quando -User 'SYSTEM' -RunLevel Highest -Force -ErrorAction Stop | Out-Null
+            Aviso ('A proteção volta SOZINHA às {0:HH:mm} (daqui a 60 min). Para religar antes, volte aqui e escolha 2.' -f (Get-Date).AddMinutes(60))
+        } catch {
+            Aviso "Não consegui agendar a religação automática ($($_.Exception.Message)). Lembre de voltar aqui e LIGAR a proteção."
+        }
+    }
     Escrever-Log "Defender/Firewall: pedido para $alvo"
 }
 
@@ -2022,7 +2145,7 @@ function Status-BitLocker {
 
 function Ver-Log {
     Titulo 'Últimas ações registradas neste PC'
-    if (Test-Path $Log) { Get-Content $Log -Tail 20 } else { Write-Host 'Ainda não há registros.' }
+    if (Test-Path $Log) { Get-Content $Log -Tail 20 -Encoding UTF8 } else { Write-Host 'Ainda não há registros.' }
 }
 
 # ---------- Check-up completo ----------
@@ -2043,7 +2166,7 @@ function Checkup-Completo {
     )
     Aviso "Leva 1 a 2 minutos. Nada é alterado no PC; as perguntas das opções são puladas."
     $arquivo = Join-Path $PastaTI ('Checkup_{0}_{1:yyyy-MM-dd_HHmm}.txt' -f $env:COMPUTERNAME, (Get-Date))
-    try { Start-Transcript -Path $arquivo -Force | Out-Null } catch { Erro "Não foi possível criar $arquivo"; return }
+    try { Start-Transcript -Path $arquivo -Force -ErrorAction Stop | Out-Null } catch { Erro "Não foi possível criar $arquivo"; return }
     Write-Host ("CHECK-UP COMPLETO - PC {0} - {1:dd/MM/yyyy HH:mm} - painel versão {2}" -f $env:COMPUTERNAME, (Get-Date), $VersaoPainel)
     $script:Automatico = $true
     try {
@@ -2056,7 +2179,7 @@ function Checkup-Completo {
         }
     } finally {
         $script:Automatico = $false
-        Stop-Transcript | Out-Null
+        Stop-Transcript -ErrorAction SilentlyContinue | Out-Null
     }
     Write-Host ''
     Ok "Relatório salvo em $arquivo"
@@ -2145,6 +2268,11 @@ function Mostrar-Menu {
     Write-Host ("              versão $VersaoPainel") -ForegroundColor DarkGray
     Write-Host '============================================================' -ForegroundColor DarkCyan
     Write-Host (" PC: {0}   Usuário logado: {1}" -f $env:COMPUTERNAME, $(if ($usuario) { $usuario.Nome } else { '-' }))
+    $tempoReal = try { (Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled } catch { $null }
+    $semFirewall = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object { -not $_.Enabled }).Count
+    if ($tempoReal -eq $false -or $semFirewall) {
+        Write-Host ' ATENÇÃO: Defender e/ou Firewall DESLIGADOS. Religue em Segurança > Defender e Firewall.' -ForegroundColor Red
+    }
     foreach ($g in $grupos.Keys) {
         Write-Host ''
         Write-Host "--- $g ---" -ForegroundColor DarkCyan
