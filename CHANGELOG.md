@@ -2,6 +2,17 @@
 
 Todas as mudanças do painel. Segue o [versionamento semântico](https://semver.org/lang/pt-BR/): `MAIOR.MENOR.CORREÇÃO`.
 
+## [3.1.3] - 2026-12-17
+
+### Alterado
+- Opções que precisam de internet: o painel testa a conexão sozinho. Com internet, só pergunta "Começar agora?"; sem internet, avisa e volta ao menu (não deixa começar).
+- O teste de internet baixa o arquivo de teste da Microsoft e confere o conteúdo (rede de hotel/visitante com página de login não conta como internet) e passa pelo proxy da empresa com a conta do Windows.
+- Reparo online do Office, winget e "procurar drivers no Windows Update" (a partir de Dispositivos com erro e Drivers desconhecidos) também testam a internet antes, sem perguntas repetidas, e mostram o tempo estimado.
+
+### Corrigido
+- Backup/restauração de dados: na lista de usuários, contas do Entra ID podiam aparecer com nome em branco.
+- Drivers desconhecidos: teclado/mouse recebiam a dica de "driver do chipset".
+
 ## [3.1.2] - 2026-12-17
 
 ### Corrigido

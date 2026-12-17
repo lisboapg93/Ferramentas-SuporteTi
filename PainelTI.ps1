@@ -21,7 +21,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 # Versão do painel (versionamento semântico, MAIOR.MENOR.CORREÇÃO): aparece no menu, no log e no check-up.
 #   CORREÇÃO (3.1.1): só correção de bug.  MENOR (3.2.0): opção nova ou melhoria.  MAIOR (4.0.0): mudança que quebra
 #   o uso anterior (ex.: formato de backup incompatível). Registre cada versão no CHANGELOG.md.
-$VersaoPainel = '3.1.2'
+$VersaoPainel = '3.1.3'
 
 # Ajuste aqui o endereço do SharePoint da sua empresa (usado no teste de conexão).
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
@@ -91,35 +91,43 @@ function Confirmar([string]$pergunta) {
     return "$r".Trim() -match '^[sSyY]'
 }
 
-# Testa a internet (até 4 s) e mostra o resultado.
-function Mostrar-Internet {
+# Testa a internet e mostra o resultado. Devolve $true se há internet.
+# Baixa o arquivo de teste da Microsoft (o mesmo que o Windows usa) e confere o conteúdo: uma rede de
+# hotel/visitante que só mostra página de login não conta como internet. Vai pelo proxy do Windows,
+# com a conta de quem está logado (proxy de empresa).
+function Testar-Internet {
+    Limpar-Linha
+    Write-Host 'Testando a internet...' -NoNewline
     $online = $false
+    $progresso = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
     try {
-        $tcp = New-Object Net.Sockets.TcpClient
-        $online = $tcp.ConnectAsync('www.msftconnecttest.com', 80).Wait(4000) -and $tcp.Connected
-        $tcp.Close()
+        $r = Invoke-WebRequest 'http://www.msftconnecttest.com/connecttest.txt' -UseBasicParsing -UseDefaultCredentials -TimeoutSec 8 -ErrorAction Stop
+        $online = "$($r.Content)" -match 'Microsoft Connect Test'
     } catch {}
-    if ($online) { Ok 'Internet detectada.' } else { Aviso 'Não consegui detectar internet (pode ser proxy/firewall da empresa).' }
+    $ProgressPreference = $progresso
+    Write-Host "`r$(' ' * 30)`r" -NoNewline
+    if ($online) { Ok 'Internet detectada.' } else { Erro 'Sem internet: esta opção não funciona sem conexão. Conecte o PC (cabo ou Wi-Fi) e tente de novo.' }
+    return $online
 }
 
-# Para escolhas dentro de uma opção que precisam de internet: avisa, testa e pergunta. "Não" cancela.
+# Para escolhas dentro de uma opção que precisam de internet: sem internet, cancela; com internet, pergunta se começa.
 function Confirmar-Internet([string]$tempo) {
     if ($script:Automatico) { return $false }
-    Aviso "Precisa de internet$(if ($tempo) { " e pode levar $tempo" })."
-    Mostrar-Internet
-    return (Confirmar 'O PC está com internet? Começar agora')
+    if ($tempo) { Write-Host "Tempo estimado: $tempo" }
+    if (-not (Testar-Internet)) { return $false }
+    return (Confirmar 'Começar agora')
 }
 
 # Antes de qualquer opção do menu: mostra o tempo estimado (e a internet, se precisar) e pede confirmação.
 # "Não" volta ao menu sem fazer nada.
 function Confirmar-Opcao($opcao) {
+    if ($script:Automatico) { return $false }
     Write-Host ''
     Write-Host "=== $($opcao[0]) ===" -ForegroundColor Cyan
     Write-Host "Tempo estimado: $($opcao[2])"
-    if ($opcao.Count -gt 3 -and $opcao[3]) {
-        Aviso 'Esta opção precisa de internet.'
-        Mostrar-Internet
-        return (Confirmar 'O PC está com internet? Começar agora')
+    if ($opcao.Count -gt 3 -and $opcao[3] -and -not (Testar-Internet)) {
+        Pausar
+        return $false
     }
     return (Confirmar 'Começar agora')
 }
@@ -1267,7 +1275,7 @@ function Dispositivos-ComErro {
             }
         } | Format-Table -AutoSize | Out-Host
         Write-Host 'Dica: "Degraded" em componentes de software (ex.: Intel XTU) costuma ser inofensivo.'
-        if (Confirmar 'Procurar drivers novos no Windows Update?') { Atualizar-Drivers; return }
+        if (Confirmar 'Procurar drivers novos no Windows Update? (5 a 30 minutos)') { if (Testar-Internet) { Atualizar-Drivers }; return }
     } else { Ok 'Nenhum dispositivo com erro.' }
     if (Confirmar 'Abrir o Gerenciador de Dispositivos?') { Start-Process devmgmt.msc }
     Escrever-Log 'Verificou dispositivos com erro'
@@ -1345,7 +1353,7 @@ function Identificar-Dispositivo($ids) {
             }
         }
     }
-    $dica = if ($tipo -match 'chipset|Management Engine|SMBus|Serial IO|GPIO|térmico|energia|botões|teclas|sensor|WMI|TPM') {
+    $dica = if ($tipo -match 'chipset|Management Engine|SMBus|Serial IO|GPIO|térmico|energia|botões|teclas|sensor(?! \(HID\))|WMI|TPM') {
         'Driver do chipset/utilitários do fabricante do PC (site de suporte do modelo).'
     } elseif ($tipo -match 'vídeo') { 'Driver de vídeo do fabricante (Intel/NVIDIA/AMD) ou do site do PC.' }
     elseif ($tipo -match 'rede|Wi-Fi|Bluetooth') { 'Driver de rede/Wi-Fi/Bluetooth; sem internet, baixe em outro PC e traga no pendrive.' }
@@ -1405,7 +1413,7 @@ function Drivers-Desconhecidos {
             ($cab + $linhas) | Set-Content -Path $arquivo -Encoding UTF8
             ($cab + $linhas) -join "`r`n" | Set-Clipboard -ErrorAction SilentlyContinue
             Ok "Lista salva em $arquivo (e copiada para a área de transferência)."
-        } elseif ($r -match '^[wW]$') { Atualizar-Drivers; return }
+        } elseif ($r -match '^[wW]$') { if (Confirmar-Internet '5 a 30 minutos') { Atualizar-Drivers }; return }
         else { Aviso 'Opção inválida.' }
     }
 }
@@ -1693,8 +1701,10 @@ function Escolher-Usuario {
     $logado = Obter-UsuarioLogado
     $perfis = @(Get-CimInstance Win32_UserProfile | Where-Object { -not $_.Special -and $_.LocalPath -like "$env:SystemDrive\Users\*" } |
         Sort-Object LastUseTime -Descending | ForEach-Object {
-            $nome = try { (New-Object Security.Principal.SecurityIdentifier $_.SID).Translate([Security.Principal.NTAccount]).Value } catch { Split-Path $_.LocalPath -Leaf }
-            [pscustomobject]@{ Nome = $nome; Sid = $_.SID; Perfil = $_.LocalPath }
+            # Dentro do catch, $_ vira o erro: guarda o perfil antes.
+            $perfil = $_
+            $nome = try { (New-Object Security.Principal.SecurityIdentifier $perfil.SID).Translate([Security.Principal.NTAccount]).Value } catch { Split-Path $perfil.LocalPath -Leaf }
+            [pscustomobject]@{ Nome = $nome; Sid = $perfil.SID; Perfil = $perfil.LocalPath }
         })
     if (-not $perfis.Count) { Erro 'Nenhum perfil de usuário encontrado neste PC.'; return $null }
     $i = 0
@@ -2139,9 +2149,9 @@ function Reparar-Office {
         { $_ -in '1', '2' } {
             if (-not ($c2r -and (Test-Path -LiteralPath $exeC2R))) { Erro 'Reparo indisponível neste Office.'; return }
             $tipo = if ($op -eq '1') { 'QuickRepair' } else { 'FullRepair' }
-            if ($op -eq '2' -and -not (Confirmar-Internet '20 minutos ou mais')) { return }
+            if ($op -eq '2' -and -not (Testar-Internet)) { return }
             Aviso 'Os programas do Office serão fechados: peça para salvar os documentos.'
-            if (-not (Confirmar 'Iniciar o reparo?')) { return }
+            if (-not (Confirmar "Iniciar o reparo? (tempo estimado: $(if ($op -eq '1') { 'cerca de 5 minutos' } else { '20 minutos ou mais' }))")) { return }
             $cultura = if ($c2r.ClientCulture) { $c2r.ClientCulture } else { 'pt-br' }
             Start-Process $exeC2R -ArgumentList "scenario=Repair platform=$($c2r.Platform) culture=$cultura RepairType=$tipo forceappshutdown=True DisplayLevel=True"
             Ok 'Reparo iniciado: acompanhe na janela do Office. Ao terminar, abra o Word/Outlook para testar.'
@@ -2493,7 +2503,7 @@ function Programas-Instalados {
         return
     }
     if ($op -notin '2', '3') { return }
-    if (-not (Confirmar-Internet $(if ($op -eq '3') { 'vários minutos' } else { '' }))) { return }
+    if (-not (Testar-Internet)) { return }
     # O winget é um app por usuário; o admin não consegue listar a pasta WindowsApps, então o caminho
     # vem do pacote instalado (Get-AppxPackage -AllUsers).
     $winget = $null
@@ -2514,7 +2524,7 @@ function Programas-Instalados {
         Escrever-Log 'winget: consultou atualizações'
     } else {
         Aviso 'Programas abertos podem ser fechados durante a atualização. Pode levar vários minutos.'
-        if (-not (Confirmar 'Atualizar todos os programas agora?')) { return }
+        if (-not (Confirmar 'Atualizar todos os programas agora? (tempo estimado: 5 a 30 minutos)')) { return }
         & $winget upgrade --all --silent --accept-package-agreements @comum | Out-Host
         # -1978335189 = nenhuma atualização disponível.
         if ($LASTEXITCODE -eq 0) { Ok 'Atualização concluída.' }

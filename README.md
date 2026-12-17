@@ -1,4 +1,4 @@
-# Painel de Suporte TI — v3.1.2
+# Painel de Suporte TI — v3.1.3
 
 Menu em PowerShell com as rotinas de suporte mais comuns em PCs Windows 10/11. Tudo o que é feito fica registrado em log.
 
@@ -6,7 +6,7 @@ Menu em PowerShell com as rotinas de suporte mais comuns em PCs Windows 10/11. T
 
 1. Copie a pasta para o PC ou para um pendrive (não abra direto da rede).
 2. Dê dois cliques em **`Abrir Painel TI.bat`** e aceite a permissão de administrador.
-3. Escolha a opção pelo número. O painel mostra o tempo estimado (e se precisa de internet) e pergunta se pode começar: **S** ou **Y** começa, **N** volta ao menu.
+3. Escolha a opção pelo número. O painel mostra o tempo estimado e pergunta se pode começar: **S** ou **Y** começa, **N** volta ao menu. Nas opções que precisam de internet, ele testa a conexão antes; sem internet, a opção não começa.
 
 As ações agem no **usuário logado no PC**, mesmo que a TI abra o painel com a própria conta de admin. Log, relatórios e backups ficam em `C:\ProgramData\PainelTI\`.
 
