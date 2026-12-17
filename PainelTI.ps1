@@ -18,9 +18,10 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
 # ---------- Base ----------
 
-# Versão do painel: aparece no menu, no log e no check-up.
-# Ao mudar o script, suba a versão: 3.1, 3.2... para ajustes; 4.0 para mudanças grandes.
-$VersaoPainel = '3.0'
+# Versão do painel (versionamento semântico, MAIOR.MENOR.CORREÇÃO): aparece no menu, no log e no check-up.
+#   CORREÇÃO (3.1.1): só correção de bug.  MENOR (3.2.0): opção nova ou melhoria.  MAIOR (4.0.0): mudança que quebra
+#   o uso anterior (ex.: formato de backup incompatível). Registre cada versão no CHANGELOG.md.
+$VersaoPainel = '3.1.0'
 
 # Ajuste aqui o endereço do SharePoint da sua empresa (usado no teste de conexão).
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
@@ -100,17 +101,21 @@ function Obter-UsuarioLogado {
     try { $sid = (New-Object Security.Principal.NTAccount $nome).Translate([Security.Principal.SecurityIdentifier]).Value } catch {}
     if (-not $sid) {
         # Contas do Entra ID (AzureAD\fulano) costumam falhar na tradução: procura entre os perfis carregados
-        # preferindo a pasta com o mesmo nome da conta; senão, o único carregado que não é o do admin do painel.
+        # (menos o do admin do painel) a pasta com o nome da conta: igual, "nome.DOMINIO"/"nome.000" ou
+        # o nome cortado (o Windows encurta nomes longos). Sem um único candidato, não chuta: fica sem perfil.
         $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         $folha = ($nome -split '\\')[-1]
         $carregados = @(Get-CimInstance Win32_UserProfile -Filter 'Loaded = TRUE AND Special = FALSE' -ErrorAction SilentlyContinue |
-            Where-Object { $_.LocalPath -like "$env:SystemDrive\Users\*" })
-        $p = @($carregados | Where-Object { (Split-Path $_.LocalPath -Leaf) -like "$folha*" })
-        $outros = @($carregados | Where-Object { $_.SID -ne $eu })
-        if ($p.Count -eq 1) { $sid = $p[0].SID } elseif ($outros.Count -eq 1) { $sid = $outros[0].SID }
+            Where-Object { $_.LocalPath -like "$env:SystemDrive\Users\*" -and $_.SID -ne $eu })
+        $p = @($carregados | Where-Object {
+                $pasta = Split-Path $_.LocalPath -Leaf
+                $pasta -eq $folha -or $pasta -like "$folha.*" -or ($pasta.Length -ge 6 -and $folha.StartsWith($pasta, [StringComparison]::OrdinalIgnoreCase))
+            })
+        if ($p.Count -eq 1) { $sid = $p[0].SID }
     }
     if (-not $sid) { return [pscustomobject]@{ Nome = $nome; Sid = $null; Perfil = $null } }
     $perfil = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction SilentlyContinue).ProfileImagePath
+    if ($perfil) { $perfil = [Environment]::ExpandEnvironmentVariables($perfil) }
     return [pscustomobject]@{ Nome = $nome; Sid = $sid; Perfil = $perfil }
 }
 
@@ -372,7 +377,8 @@ function Corrigir-Registro {
             if (-not $item) { continue }
             foreach ($nome in $item.GetValueNames()) {
                 if (-not $nome) { continue }
-                $valor = "$($item.GetValue($nome))"
+                # Sem expandir %APPDATA% etc.: expandido aqui viraria o perfil do admin, não o do usuário.
+                $valor = "$($item.GetValue($nome, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames))"
                 if (Caminho-Ausente $valor $perfil) {
                     $achados.Add([pscustomobject]@{ Tipo = 'Inicialização'; Nome = $nome; Arquivo = (Executavel-DoComando $valor $perfil); Chave = $chave; Valor = $nome })
                 }
@@ -551,7 +557,7 @@ function Listar-Inicializacao($usuario) {
         if (-not $k) { continue }
         foreach ($nome in $k.GetValueNames()) {
             if (-not $nome) { continue }
-            $itens.Add([pscustomobject]@{ Origem = $f.Origem; Nome = $nome; Comando = [string]$k.GetValue($nome); Aprov = $f.Aprov; Tarefa = $null })
+            $itens.Add([pscustomobject]@{ Origem = $f.Origem; Nome = $nome; Comando = [string]$k.GetValue($nome, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); Aprov = $f.Aprov; Tarefa = $null })
         }
     }
 
@@ -1015,6 +1021,9 @@ function Diagnostico-Lentidao {
     # 1. Processador: média de 5 leituras + quanto cada processo usou nesse intervalo.
     Etapa 'Medindo o processador (5 s)...'
     $antes = @{}; Get-Process | ForEach-Object { if ($null -ne $_.CPU) { $antes[$_.Id] = $_.CPU } }
+    # Primeira leitura descartada: o contador devolve a média desde a última consulta (pode ser de minutos atrás).
+    $null = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+    $null = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction SilentlyContinue
     $relogio = [Diagnostics.Stopwatch]::StartNew()
     $amostras = foreach ($i in 1..5) {
         (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
@@ -1070,10 +1079,12 @@ function Diagnostico-Lentidao {
             Resultado ("$($fisico.MediaType)" -eq 'HDD') "Disco do Windows: $tipo ($($fisico.FriendlyName))" 'Windows num HD mecânico: trocar por SSD é o que mais acelera o PC.'
             Resultado ("$($fisico.HealthStatus)" -in 'Warning', 'Unhealthy') "Saúde do disco: $($fisico.HealthStatus)" 'Disco com problema de saúde: faça backup e veja "Saúde do disco (HD/SSD)".'
         }
-        $vol = Get-Volume -DriveLetter $letra
-        $livrePct = [math]::Round(100 * $vol.SizeRemaining / $vol.Size)
-        Resultado ($livrePct -lt 10 -or $vol.SizeRemaining -lt 15GB) ("Espaço livre no {0}: {1:N1} GB ({2}%)" -f $env:SystemDrive, ($vol.SizeRemaining / 1GB), $livrePct) "Pouco espaço no $($env:SystemDrive): use as limpezas de arquivos temporários e de disco."
     } catch {}
+    $vol = Get-Volume -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction SilentlyContinue
+    if ($vol -and $vol.Size -gt 0) {
+        $livrePct = [math]::Round(100 * $vol.SizeRemaining / $vol.Size)
+        Resultado ($livrePct -lt 10 -or $vol.SizeRemaining -lt 15GB) ("Espaço livre no {0}: {1:N1} GB ({2}%)" -f $env:SystemDrive, ($vol.SizeRemaining / 1GB), $livrePct) "Pouco espaço no $($env:SystemDrive): use as limpezas e veja ""O que mais ocupa espaço no disco""."
+    }
 
     # 5. Tempo ligado e reinício pendente.
     Etapa 'Conferindo reinicializações...'
@@ -1085,7 +1096,9 @@ function Diagnostico-Lentidao {
 
     # 6. Programas que abrem com o Windows.
     Etapa 'Contando os programas de inicialização...'
-    $ativos = @(Listar-Inicializacao (Obter-UsuarioLogado) | Where-Object { Item-Ativo $_ }).Count
+    # Listar-Inicializacao devolve a lista como um objeto só: guardar antes de filtrar.
+    $inicializacao = Listar-Inicializacao (Obter-UsuarioLogado)
+    $ativos = @($inicializacao | Where-Object { Item-Ativo $_ }).Count
     Resultado ($ativos -ge 10) "Programas que abrem com o Windows: $ativos" 'Muitos programas abrindo com o Windows: desative os desnecessários em "Programas que abrem com o Windows".'
 
     # 7. Energia: plano "Economia de energia" ou notebook na bateria.
@@ -1168,9 +1181,11 @@ function Eventos-Criticos {
         Etapa "Procurando: $($b.Tipo)..."
         foreach ($e in (Buscar-Eventos $b.Log $b.Prov $b.Ids $desde)) {
             # Nos travamentos de programa o 1º campo é o nome do .exe; nos demais, a 1ª linha da mensagem.
+            # A mensagem é lenta de montar: lida uma vez só.
+            $mensagem = "$($e.Message)"
             $detalhe = if ($b.Log -eq 'Application' -and $e.Properties.Count) { "$($e.Properties[0].Value)" }
-                       else { ("$($e.Message)" -split "`r?`n")[0] }
-            [pscustomobject]@{ Data = $e.TimeCreated; Tipo = $b.Tipo; Detalhe = $detalhe; Mensagem = "$($e.Message)" }
+                       else { ($mensagem -split "`r?`n")[0] }
+            [pscustomobject]@{ Data = $e.TimeCreated; Tipo = $b.Tipo; Detalhe = $detalhe; Mensagem = $mensagem }
         }
     }
     Limpar-Linha
@@ -1282,7 +1297,7 @@ function Identificar-Dispositivo($ids) {
     foreach ($id in $ids) {
         if (-not $fab -and $id -match '(?:VEN|VID)_([0-9A-F]{4})') { $fab = $FabricantesPci[$Matches[1].ToUpper()]; if (-not $fab) { $fab = "código $($Matches[1].ToUpper())" } }
         if (-not $tipo) {
-            if ($id -match '^PCI\\.*(?:\\|&)CC_([0-9A-F]{4})') { $tipo = $TiposPci[$Matches[1].ToUpper()] }
+            if ($id -match '^PCI\\(?:.*[\\&])?CC_([0-9A-F]{4})') { $tipo = $TiposPci[$Matches[1].ToUpper()] }
             elseif ($id -match '^USB\\Class_([0-9A-F]{2})') { $tipo = $TiposUsb[$Matches[1].ToUpper()] }
             elseif ($id -match '^HDAUDIO\\FUNC_01') { $tipo = 'som (áudio HD)' }
             elseif ($id -match '^HDAUDIO\\FUNC_02') { $tipo = 'modem no chip de som' }
@@ -1870,6 +1885,14 @@ function Restaurar-DadosUsuario {
         if ($abertos.Count) {
             Aviso "Feche o $($abertos -join ' e ') para restaurar os favoritos."
             $seguir = (Read-Host 'Enter depois de fechar (N pula os favoritos)').Trim() -notmatch '^[nN]$'
+            # O Edge/Chrome continuam em segundo plano depois de fechar a janela: encerra o que sobrou do usuário.
+            if ($seguir) {
+                $exes = @($Navegadores | ForEach-Object { "$($_.Processo).exe" })
+                Fechar-ProgramasDoUsuario $usuario $exes | Out-Null
+                $donoAberto = @(Get-CimInstance Win32_Process -Filter (($exes | ForEach-Object { "Name = '$_'" }) -join ' OR ') -ErrorAction SilentlyContinue |
+                    Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $usuario.Sid })
+                if ($donoAberto.Count) { Aviso 'O navegador continua aberto: favoritos pulados (restaure de novo com ele fechado).'; $seguir = $false }
+            }
         }
         if ($seguir) {
             foreach ($f in @($b.Favoritos)) {
@@ -1912,6 +1935,566 @@ function Restaurar-DadosUsuario {
     $programas = Join-Path $origem 'Programas instalados.txt'
     if ((Test-Path -LiteralPath $programas) -and (Confirmar 'Abrir a lista de programas que estavam instalados (para reinstalar)?')) { Start-Process notepad.exe -ArgumentList "`"$programas`"" }
     Escrever-Log "Restaurou dados de $origem para $($usuario.Nome) (ok: $($feitos.Count); falhas: $($falhas.Count))"
+}
+
+# ---------- Ajudantes: agir como o usuário logado ----------
+
+# Fecha programas (pelo nome do .exe) que pertencem ao usuário: num PC com várias sessões,
+# não fecha o programa de outra pessoa. Sem usuário identificado, não fecha nada.
+# Primeiro pede para fechar (o programa pergunta se quer salvar); só força depois de 20 s.
+# Devolve quantos foram fechados.
+function Fechar-ProgramasDoUsuario($usuario, [string[]]$executaveis) {
+    if (-not ($usuario -and $usuario.Sid)) { return 0 }
+    $filtro = ($executaveis | ForEach-Object { "Name = '$_'" }) -join ' OR '
+    $ids = @(Get-CimInstance Win32_Process -Filter $filtro -ErrorAction SilentlyContinue |
+        Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $usuario.Sid } |
+        ForEach-Object { $_.ProcessId })
+    if (-not $ids.Count) { return 0 }
+    foreach ($id in $ids) { $pr = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($pr) { [void]$pr.CloseMainWindow() } }
+    $limite = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $limite -and @(Get-Process -Id $ids -ErrorAction SilentlyContinue).Count) { Start-Sleep -Milliseconds 500 }
+    $abertos = @(Get-Process -Id $ids -ErrorAction SilentlyContinue)
+    if ($abertos.Count) {
+        Limpar-Linha
+        Aviso "Ainda aberto(s): $(($abertos.ProcessName | Select-Object -Unique) -join ', ') (talvez esperando salvar um documento)."
+        if (-not $script:Automatico -and (Confirmar 'Forçar o fechamento? O que não foi salvo será perdido.')) {
+            $abertos | Stop-Process -Force -ErrorAction SilentlyContinue
+            foreach ($pr in $abertos) { Wait-Process -Id $pr.Id -Timeout 10 -ErrorAction SilentlyContinue }
+        }
+    }
+    return ($ids.Count - @(Get-Process -Id $ids -ErrorAction SilentlyContinue).Count)
+}
+
+# Apaga o conteúdo de uma pasta sem seguir junções (Remove-Item -Recurse do PS 5.1 entra nelas).
+# Devolve quantos arquivos sobraram (em uso).
+function Esvaziar-Pasta([string]$pasta) {
+    if (-not (Test-Path -LiteralPath $pasta)) { return 0 }
+    foreach ($f in @(Listar-Itens $pasta)) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
+    # Pastas da mais funda para a mais rasa. Directory.Delete sem recursão: falha (sem perguntar nada)
+    # se ainda houver arquivo em uso; numa junção, apaga só o atalho, não o destino.
+    $juncoes = @(Get-ChildItem -LiteralPath $pasta -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })
+    $pastas = @(Listar-Itens $pasta -Pastas | Sort-Object { $_.FullName.Length } -Descending) + $juncoes
+    foreach ($d in $pastas) { try { [IO.Directory]::Delete($d.FullName, $false) } catch {} }
+    return @(Listar-Itens $pasta).Count
+}
+
+# Tarefas do painel rodam também na bateria (o padrão do Windows é não rodar em notebook desligado da tomada).
+function Configuracao-Tarefa {
+    New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+}
+
+# Roda um comando PowerShell NA SESSÃO DO USUÁRIO LOGADO (não como o admin do painel), por uma tarefa
+# agendada temporária. Serve para o que é dele: credenciais salvas, abrir programas na tela dele.
+# Devolve o código de saída do comando ($null se não rodou).
+function Executar-ComoUsuario($usuario, [string]$comando, [int]$segundos = 60) {
+    if (-not ($usuario -and $usuario.Nome)) { return $null }
+    $nome = 'PainelTI - tarefa do usuário'
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($comando))
+    $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand $b64"
+    try {
+        $registrada = $false
+        # Contas do Entra ID às vezes só são aceitas pelo SID.
+        foreach ($id in @($usuario.Nome, $usuario.Sid) | Where-Object { $_ }) {
+            try {
+                $quem = New-ScheduledTaskPrincipal -UserId $id -LogonType Interactive -RunLevel Limited
+                Register-ScheduledTask -TaskName $nome -Action $acao -Principal $quem -Settings (Configuracao-Tarefa) -Force -ErrorAction Stop | Out-Null
+                $registrada = $true; break
+            } catch {}
+        }
+        if (-not $registrada) { return $null }
+        $inicio = Get-Date
+        Start-ScheduledTask -TaskName $nome -ErrorAction Stop
+        $limite = $inicio.AddSeconds($segundos)
+        do {
+            Start-Sleep -Milliseconds 500
+            $estado = (Get-ScheduledTask -TaskName $nome -ErrorAction SilentlyContinue).State
+            $info = Get-ScheduledTaskInfo -TaskName $nome -ErrorAction SilentlyContinue
+            # 267009 = ainda rodando; 267011 = ainda não rodou.
+            $terminou = $estado -notin 'Running', 'Queued' -and $info.LastRunTime -ge $inicio.AddSeconds(-1) -and $info.LastTaskResult -notin 267009, 267011
+        } until ($terminou -or (Get-Date) -gt $limite)
+        if ($terminou) { return $info.LastTaskResult } else { return $null }
+    } catch { return $null }
+    finally {
+        Stop-ScheduledTask -TaskName $nome -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $nome -Confirm:$false -ErrorAction SilentlyContinue
+    }
+}
+
+# ---------- Microsoft 365: login e Office ----------
+
+$ExecutaveisOffice = 'WINWORD.EXE', 'EXCEL.EXE', 'POWERPNT.EXE', 'OUTLOOK.EXE', 'ONENOTE.EXE', 'MSACCESS.EXE',
+    'MSPUB.EXE', 'lync.exe', 'ms-teams.exe', 'Teams.exe', 'olk.exe'
+
+function Limpar-LoginOffice {
+    Titulo 'Login do Office e do Teams travado'
+    Write-Host 'Para quando pede senha toda hora, entra com a conta errada ou diz que não há licença.'
+    Write-Host 'Fecha Office e Teams do usuário e apaga as contas salvas deles. Arquivos e e-mails não são apagados.'
+    $usuario = Obter-UsuarioLogado
+    if (-not ($usuario -and $usuario.Sid -and $usuario.Perfil)) { Erro 'Nenhum usuário logado identificado. Peça para a pessoa entrar no Windows.'; return }
+    Aviso "Usuário: $($usuario.Nome). Peça para salvar os documentos abertos."
+    if (-not (Confirmar 'Continuar?')) { return }
+
+    Iniciar-Etapas 4
+    Etapa 'Fechando Office e Teams...'
+    $fechados = Fechar-ProgramasDoUsuario $usuario $ExecutaveisOffice
+
+    Etapa 'Apagando as credenciais salvas do Office/Teams...'
+    # Roda como o usuário: o Gerenciador de Credenciais é de cada pessoa. O total apagado vai para um arquivo
+    # (o código de saída indica só sucesso/falha).
+    $cmd = @'
+$n = 0
+$alvos = cmdkey /list | ForEach-Object { if ($_ -match ':\s+(\S*(MicrosoftOffice|msteams|OneAuth|ADAL|Microsoft_OC|SSO_POP|teams)\S*)\s*$') { $Matches[1] } } | Select-Object -Unique
+foreach ($a in $alvos) {
+    cmdkey "/delete:$a" | Out-Null
+    if ($LASTEXITCODE -ne 0 -and $a -match 'target=(.+)$') { cmdkey "/delete:$($Matches[1])" | Out-Null }
+    if ($LASTEXITCODE -eq 0) { $n++ }
+}
+Set-Content -LiteralPath 'ARQUIVO_TOTAL' -Value $n
+exit 0
+'@
+    # O usuário (não admin) precisa poder gravar o arquivo: usa a pasta Temp pública do Windows.
+    $arqTotal = Join-Path $env:SystemRoot ('Temp\PainelTI_cred_{0}.txt' -f [guid]::NewGuid())
+    $cmd = $cmd.Replace('ARQUIVO_TOTAL', $arqTotal)
+    $r = Executar-ComoUsuario $usuario $cmd 60
+    $credenciais = $null
+    if ($r -eq 0 -and (Test-Path -LiteralPath $arqTotal)) { $credenciais = [int]"$(Get-Content -LiteralPath $arqTotal -TotalCount 1)".Trim() }
+    Remove-Item -LiteralPath $arqTotal -Force -ErrorAction SilentlyContinue
+
+    Etapa 'Apagando o cache de contas e licença...'
+    $pastas = 'AppData\Local\Microsoft\IdentityCache', 'AppData\Local\Microsoft\OneAuth', 'AppData\Local\Microsoft\Office\16.0\Licensing' |
+        ForEach-Object { Join-Path $usuario.Perfil $_ }
+    $restos = 0
+    foreach ($p in $pastas) { $restos += Esvaziar-Pasta $p }
+    Etapa 'Limpando as identidades do Office no registro...'
+    $identidade = "Registry::HKEY_USERS\$($usuario.Sid)\Software\Microsoft\Office\16.0\Common\Identity"
+    if (Test-Path -LiteralPath $identidade) {
+        reg.exe export "HKU\$($usuario.Sid)\Software\Microsoft\Office\16.0\Common\Identity" (Join-Path $PastaTI ('OfficeIdentity_{0:yyyy-MM-dd_HHmm}.reg' -f (Get-Date))) /y | Out-Null
+        if ($LASTEXITCODE -eq 0) { Remove-Item -LiteralPath $identidade -Recurse -Force -ErrorAction SilentlyContinue }
+        else { Limpar-Linha; Aviso 'Não consegui fazer backup das identidades do Office: a chave foi mantida.' }
+    }
+    Limpar-Linha
+
+    if ($fechados) { Write-Host "$fechados programa(s) do Office/Teams fechado(s)." }
+    if ($null -eq $credenciais) { Aviso 'Não consegui apagar as credenciais salvas: apague à mão em Gerenciador de Credenciais > Credenciais do Windows (itens MicrosoftOffice, msteams, OneAuth).' }
+    else { Write-Host "$credenciais credencial(is) salva(s) apagada(s)." }
+    if ($restos) { Aviso "$restos arquivo(s) em uso não foram apagados: reinicie o PC e rode de novo se o problema continuar." }
+    Ok 'Pronto. Peça para abrir o Word ou o Teams e entrar com a conta da empresa.'
+    Write-Host 'Se continuar: Configurações > Contas > Acessar trabalho ou escola > desconectar e conectar a conta.'
+    Escrever-Log "Login do Office limpo para $($usuario.Nome) (credenciais: $credenciais)"
+}
+
+function Reparar-Office {
+    Titulo 'Reparar Office e Outlook'
+    $c2r = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction SilentlyContinue
+    $exeC2R = Join-Path $env:CommonProgramFiles 'Microsoft Shared\ClickToRun\OfficeClickToRun.exe'
+    $usuario = Obter-UsuarioLogado
+    if ($c2r) { Write-Host "Office: $($c2r.ProductReleaseIds) versão $($c2r.VersionToReport) ($($c2r.Platform))" }
+    else { Aviso 'Office "Clique para Executar" (Microsoft 365) não encontrado: os reparos 1 e 2 não estão disponíveis.' }
+    Write-Host ''
+    Write-Host '  [1] Reparo rápido (offline, ~5 min)'
+    Write-Host '  [2] Reparo online (reinstala o Office, precisa de internet, 20 min ou mais)'
+    Write-Host '  [3] Recriar o cache do Outlook (OST): resolve pastas vazias, e-mails que não chegam, Outlook lento'
+    Write-Host '  [4] Abrir o Outlook em modo de segurança (sem suplementos)'
+    Write-Host '  [0] Voltar'
+    $op = "$(Read-Host 'Escolha')".Trim()
+    switch ($op) {
+        { $_ -in '1', '2' } {
+            if (-not ($c2r -and (Test-Path -LiteralPath $exeC2R))) { Erro 'Reparo indisponível neste Office.'; return }
+            $tipo = if ($op -eq '1') { 'QuickRepair' } else { 'FullRepair' }
+            Aviso 'Os programas do Office serão fechados: peça para salvar os documentos.'
+            if (-not (Confirmar 'Iniciar o reparo?')) { return }
+            $cultura = if ($c2r.ClientCulture) { $c2r.ClientCulture } else { 'pt-br' }
+            Start-Process $exeC2R -ArgumentList "scenario=Repair platform=$($c2r.Platform) culture=$cultura RepairType=$tipo forceappshutdown=True DisplayLevel=True"
+            Ok 'Reparo iniciado: acompanhe na janela do Office. Ao terminar, abra o Word/Outlook para testar.'
+            Escrever-Log "Office: reparo $tipo iniciado"
+        }
+        '3' {
+            if (-not ($usuario -and $usuario.Perfil -and $usuario.Sid)) { Erro 'Nenhum usuário logado identificado.'; return }
+            $pasta = Join-Path $usuario.Perfil 'AppData\Local\Microsoft\Outlook'
+            $osts = @(Get-ChildItem -LiteralPath $pasta -Filter *.ost -File -ErrorAction SilentlyContinue)
+            if (-not $osts.Count) { Aviso "Nenhum arquivo .ost em $pasta (conta IMAP/POP ou Outlook novo?)."; return }
+            foreach ($o in $osts) { Write-Host ('  {0}  ({1})' -f $o.Name, (MB $o.Length)) }
+            Write-Host 'O Outlook baixa tudo de novo do servidor (pode levar horas em caixas grandes). O arquivo antigo é renomeado, não apagado.'
+            if (-not (Confirmar 'Fechar o Outlook e recriar o cache?')) { return }
+            Fechar-ProgramasDoUsuario $usuario 'OUTLOOK.EXE' | Out-Null
+            $ok = 0
+            foreach ($o in $osts) {
+                try { Rename-Item -LiteralPath $o.FullName -NewName ('{0}.antigo_{1:yyyyMMdd_HHmm}' -f $o.Name, (Get-Date)) -ErrorAction Stop; $ok++ }
+                catch { Erro "$($o.Name) em uso: $($_.Exception.Message)" }
+            }
+            if ($ok) { Ok "$ok cache(s) renomeado(s). Abra o Outlook: ele recria o cache. Depois que tudo voltar, os .antigo_* podem ser apagados." }
+            Escrever-Log "Outlook: $ok OST renomeado(s) para $($usuario.Nome)"
+        }
+        '4' {
+            if (-not ($usuario -and $usuario.Sid)) { Erro 'Nenhum usuário logado identificado.'; return }
+            if (-not (Confirmar 'O Outlook do usuário será fechado e aberto em modo de segurança. Continuar?')) { return }
+            Fechar-ProgramasDoUsuario $usuario 'OUTLOOK.EXE' | Out-Null
+            $r = Executar-ComoUsuario $usuario 'try { Start-Process outlook.exe -ArgumentList "/safe" -ErrorAction Stop } catch { exit 1 }' 30
+            if ($r -ne 0) { Aviso 'Não consegui abrir na sessão do usuário. Peça para ele: Win+R, digite  outlook /safe  e Enter.' }
+            else { Ok 'Outlook aberto em modo de segurança na tela do usuário. Se funcionar assim, o problema é um suplemento (Arquivo > Opções > Suplementos).' }
+            Escrever-Log 'Outlook: aberto em modo de segurança'
+        }
+    }
+}
+
+# ---------- Câmera, microfone e som ----------
+
+function Audio-Camera {
+    Titulo 'Câmera, microfone e som'
+    $usuario = Obter-UsuarioLogado
+    while ($true) {
+        Iniciar-Etapas 2
+        Etapa 'Lendo os aparelhos de som e câmera...'
+        $aparelhos = @(Get-PnpDevice -PresentOnly -Class AudioEndpoint, Camera, Image -ErrorAction SilentlyContinue | Sort-Object Class, FriendlyName)
+        Etapa 'Lendo as permissões de privacidade...'
+        $permissoes = foreach ($cap in 'webcam', 'microphone') {
+            $nomeCap = if ($cap -eq 'webcam') { 'Câmera' } else { 'Microfone' }
+            $pc = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\$cap" -ErrorAction SilentlyContinue).Value
+            $usu = $null; $apps = $null; $teams = $null
+            if ($usuario -and $usuario.Sid) {
+                $base = "Registry::HKEY_USERS\$($usuario.Sid)\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\$cap"
+                $usu = (Get-ItemProperty -LiteralPath $base -ErrorAction SilentlyContinue).Value
+                $apps = (Get-ItemProperty -LiteralPath "$base\NonPackaged" -ErrorAction SilentlyContinue).Value
+                $teams = (Get-ItemProperty -LiteralPath "$base\MSTeams_8wekyb3d8bbwe" -ErrorAction SilentlyContinue).Value
+            }
+            [pscustomobject]@{ Cap = $cap; Nome = $nomeCap; PC = $pc; Usuario = $usu; Apps = $apps; Teams = $teams }
+        }
+        $permissoes = @($permissoes)
+        $servico = Get-Service Audiosrv -ErrorAction SilentlyContinue
+        Limpar-Linha
+
+        Write-Host ''
+        $problemas = 0
+        foreach ($a in $aparelhos) {
+            $tipo = switch ($a.Class) { 'AudioEndpoint' { 'Som' } default { 'Câmera' } }
+            if ($a.Status -eq 'OK') { Write-Host ('  [OK] {0,-7} {1}' -f $tipo, $a.FriendlyName) -ForegroundColor Green }
+            else { $problemas++; Write-Host ('  [!]  {0,-7} {1}  (situação: {2})' -f $tipo, $a.FriendlyName, $a.Status) -ForegroundColor Yellow }
+        }
+        $cameras = @($aparelhos | Where-Object { $_.Class -eq 'Camera' -or ($_.Class -eq 'Image' -and $_.FriendlyName -match 'cam|webcam|c.mera|video|vídeo|IR ') })
+        if (-not $cameras.Count) { $problemas++; Aviso 'Nenhuma câmera encontrada (desligada na BIOS, botão/tampa de privacidade ou sem driver?).' }
+        if (-not @($aparelhos | Where-Object { $_.Class -eq 'AudioEndpoint' -and $_.FriendlyName -match 'Micro|Mic' }).Count) { $problemas++; Aviso 'Nenhum microfone encontrado.' }
+        foreach ($p in $permissoes) {
+            $bloqueios = @()
+            if ($p.PC -eq 'Deny') { $bloqueios += 'para todo o PC' }
+            if ($p.Usuario -eq 'Deny') { $bloqueios += 'para o usuário' }
+            if ($p.Apps -eq 'Deny') { $bloqueios += 'para programas da área de trabalho' }
+            if ($p.Teams -eq 'Deny') { $bloqueios += 'para o Teams' }
+            if ($bloqueios.Count) { $problemas++; Aviso "$($p.Nome) BLOQUEADO na privacidade do Windows: $($bloqueios -join ', ')." }
+            else { Ok "$($p.Nome) liberado na privacidade do Windows." }
+        }
+        if ($servico.Status -ne 'Running') { $problemas++; Aviso "Serviço de áudio do Windows: $($servico.Status)." }
+        if (-not $problemas) { Write-Host 'Tudo certo no Windows. Se o problema é só no Teams: Teams > Configurações > Dispositivos (aparelho escolhido).' }
+        Escrever-Log "Câmera/microfone/som: $problemas problema(s)"
+        if ($script:Automatico) { return }
+
+        Write-Host ''
+        Write-Host '  L = liberar câmera e microfone na privacidade   R = reiniciar o serviço de áudio   Enter = voltar'
+        $op = (Read-Host 'Escolha').Trim().ToUpper()
+        if (-not $op) { return }
+        switch ($op) {
+            'L' {
+                foreach ($p in $permissoes) {
+                    Set-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\$($p.Cap)" -Name Value -Value 'Allow' -ErrorAction SilentlyContinue
+                    if ($usuario -and $usuario.Sid) {
+                        $base = "Registry::HKEY_USERS\$($usuario.Sid)\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\$($p.Cap)"
+                        foreach ($k in $base, "$base\NonPackaged", "$base\MSTeams_8wekyb3d8bbwe") {
+                            if (Test-Path -LiteralPath $k) { Set-ItemProperty -LiteralPath $k -Name Value -Value 'Allow' -ErrorAction SilentlyContinue }
+                        }
+                    }
+                }
+                Ok 'Câmera e microfone liberados (se uma política da empresa bloquear, ela volta a valer). Feche e abra o Teams.'
+                Escrever-Log 'Câmera/microfone: liberados na privacidade'
+            }
+            'R' {
+                Iniciar-Etapas 2
+                Etapa 'Reiniciando o serviço de áudio...'
+                $ok1 = Reiniciar-Servico 'AudioEndpointBuilder'
+                Etapa 'Reiniciando o áudio do Windows...'
+                $ok2 = Reiniciar-Servico 'Audiosrv'
+                if ($ok1 -and $ok2) { Ok 'Áudio reiniciado. Feche e abra o Teams.' } else { Erro 'O serviço de áudio não voltou: reinicie o PC.' }
+                Escrever-Log 'Reiniciou o serviço de áudio'
+            }
+            default { Aviso 'Opção inválida.' }
+        }
+        Write-Host ''
+        Read-Host 'Enter para atualizar a situação' | Out-Null
+    }
+}
+
+# ---------- Maiores pastas do disco ----------
+
+# Soma o tamanho de uma pasta (sem entrar em junções). Arquivos de 500 MB ou mais vão para $grandes.
+# $medidas guarda pastas já medidas (caminho -> tamanho) para não medir duas vezes.
+# Pastas sem acesso entram em $script:PastasIgnoradas.
+function Medir-Pasta([string]$caminho, $grandes, $medidas) {
+    $total = [long]0
+    $pilha = New-Object System.Collections.Generic.Stack[string]
+    $pilha.Push($caminho)
+    while ($pilha.Count) {
+        $atual = $pilha.Pop()
+        if ($medidas -and $atual -ne $caminho -and $medidas.ContainsKey($atual)) { $total += $medidas[$atual]; continue }
+        try { $d = New-Object IO.DirectoryInfo ($atual) } catch { $script:PastasIgnoradas++; continue }
+        try { foreach ($f in $d.EnumerateFiles()) { $total += $f.Length; if ($null -ne $grandes -and $f.Length -ge 500MB) { $grandes.Add($f) } } } catch { $script:PastasIgnoradas++ }
+        try { foreach ($s in $d.EnumerateDirectories()) { if (-not ($s.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $pilha.Push($s.FullName) } } } catch {}
+    }
+    return $total
+}
+
+# Dicas para pastas que costumam ser grandes.
+$DicasPastas = @{
+    'SoftwareDistribution' = 'atualizações baixadas: "Limpeza de disco avançada" ou reset do Windows Update'
+    'Installer'            = 'instaladores do Windows: NÃO apague à mão'
+    'WinSxS'               = 'componentes do Windows: só pela "Limpeza de disco avançada" (arquivos de sistema)'
+    'Downloads'            = 'veja com o usuário o que pode ser apagado'
+    'Temp'                 = 'use a "Limpeza de arquivos temporários"'
+    '$Recycle.Bin'         = 'lixeira: esvaziar'
+    'OneDrive'             = 'arquivos do OneDrive: liberar espaço deixando "somente online"'
+    'Windows.old'          = 'Windows anterior: "Limpeza de disco avançada" > Instalações anteriores do Windows'
+}
+
+function Maiores-Pastas {
+    Titulo 'O que mais ocupa espaço no disco'
+    $usuario = Obter-UsuarioLogado
+    $raiz = "$env:SystemDrive\"
+    $vol = Get-Volume -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction SilentlyContinue
+    if ($vol) { Write-Host ('{0} {1:N1} GB livres de {2:N1} GB' -f $env:SystemDrive, ($vol.SizeRemaining / 1GB), ($vol.Size / 1GB)) }
+    Aviso 'A medição percorre o disco inteiro: leva de 1 a 5 minutos.'
+
+    $grandes = New-Object System.Collections.Generic.List[object]
+    $alvos = @(Get-ChildItem -LiteralPath $raiz -Directory -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+    $noPerfil = @()
+    if ($usuario -and $usuario.Perfil -and (Test-Path -LiteralPath $usuario.Perfil)) {
+        $noPerfil = @(Get-ChildItem -LiteralPath $usuario.Perfil -Directory -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+        $noPerfil += @(Get-ChildItem -LiteralPath (Join-Path $usuario.Perfil 'AppData\Local') -Directory -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+    }
+    $total = $alvos.Count + $noPerfil.Count
+    $n = 0
+    $script:PastasIgnoradas = 0
+    $medidas = @{}
+    # Perfil primeiro (AppData\Local antes de AppData): a medição do C: reaproveita esses totais.
+    $noPerfil = @($noPerfil | Sort-Object { $_.FullName.Length } -Descending)
+    $perfilRes = foreach ($a in $noPerfil) {
+        $n++; Barra-Progresso $n $total "Medindo $($a.FullName)..."
+        $t = Medir-Pasta $a.FullName $grandes $medidas
+        $medidas[$a.FullName] = $t
+        [pscustomobject]@{ Pasta = $a.FullName; Nome = $a.Name; Tamanho = $t }
+    }
+    $raizRes = foreach ($a in $alvos) {
+        $n++; Barra-Progresso $n $total "Medindo $($a.FullName)..."
+        [pscustomobject]@{ Pasta = $a.FullName; Nome = $a.Name; Tamanho = (Medir-Pasta $a.FullName $grandes $medidas) }
+    }
+    $arquivosRaiz = @(Get-ChildItem -LiteralPath $raiz -File -Force -ErrorAction SilentlyContinue)
+    $raizRes = @($raizRes) + @($arquivosRaiz | Where-Object { $_.Length -ge 1GB } | ForEach-Object { [pscustomobject]@{ Pasta = $_.FullName; Nome = $_.Name; Tamanho = $_.Length } })
+    Limpar-Linha
+
+    function Mostrar($titulo, $lista, $quantos) {
+        Write-Host ''
+        Write-Host $titulo -ForegroundColor DarkCyan
+        foreach ($i in @($lista) | Sort-Object Tamanho -Descending | Select-Object -First $quantos) {
+            $dica = $DicasPastas[$i.Nome]
+            if (-not $dica -and $i.Nome -eq 'hiberfil.sys') { $dica = 'hibernação: desligar com  powercfg /h off  libera esse espaço' }
+            if (-not $dica -and $i.Nome -eq 'pagefile.sys') { $dica = 'memória virtual do Windows: não apagar' }
+            Write-Host ('  {0,10}  {1}{2}' -f ('{0:N1} GB' -f ($i.Tamanho / 1GB)), $i.Pasta, $(if ($dica) { "  <- $dica" } else { '' }))
+        }
+    }
+    Mostrar "Disco $env:SystemDrive (pastas e arquivos principais)" $raizRes 12
+    if (@($perfilRes).Count) { Mostrar "Perfil de $($usuario.Nome)" $perfilRes 12 }
+    if ($grandes.Count) {
+        Write-Host ''
+        Write-Host 'Arquivos de 500 MB ou mais' -ForegroundColor DarkCyan
+        foreach ($f in $grandes | Sort-Object Length -Descending | Select-Object -First 15) {
+            Write-Host ('  {0,10}  {1}' -f ('{0:N1} GB' -f ($f.Length / 1GB)), $f.FullName)
+        }
+    }
+    Write-Host ''
+    if ($script:PastasIgnoradas) { Write-Host "$($script:PastasIgnoradas) pasta(s) sem acesso não foram medidas: os tamanhos podem estar um pouco abaixo do real." }
+    Write-Host 'Pastas do sistema (Windows, Program Files) não devem ser apagadas à mão: use as limpezas do painel.'
+    Escrever-Log 'Consultou as maiores pastas do disco'
+}
+
+# ---------- Wi-Fi ----------
+
+function Diagnostico-WiFi {
+    Titulo 'Diagnóstico de Wi-Fi'
+    if (-not (Get-Service WlanSvc -ErrorAction SilentlyContinue)) { Aviso 'Este PC não tem Wi-Fi (serviço de rede sem fio ausente).'; return }
+    Iniciar-Etapas 2
+    Etapa 'Lendo a conexão Wi-Fi...'
+    # A saída do netsh muda com o idioma: os campos são achados pelo formato do valor, não pelo nome.
+    $saida = @(netsh wlan show interfaces)
+    $valor = { param($padrao) $saida | Where-Object { $_ -match $padrao } | ForEach-Object { ($_ -split ':', 2)[1].Trim() } | Select-Object -First 1 }
+    $ssid = & $valor '^\s*SSID\s*:'
+    $sinal = & $valor ':\s*\d+%\s*$'
+    $radio = & $valor '^\s*[^:]+:\s*802\.11\w*\s*$'
+    $canal = & $valor '^\s*(Channel|Canal)\s*:'
+    $taxas = @($saida | Where-Object { $_ -match '\(Mbps\)\s*:' } | ForEach-Object { ($_ -split ':', 2)[1].Trim() })
+    Etapa 'Contando as quedas dos últimos 7 dias...'
+    # 8003 = desconectado da rede sem fio.
+    $quedas = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-WLAN-AutoConfig/Operational'; Id = 8003; StartTime = (Get-Date).AddDays(-7) } -MaxEvents 500 -ErrorAction SilentlyContinue)
+    Limpar-Linha
+
+    Write-Host ''
+    if (-not $ssid) {
+        Aviso 'Wi-Fi não conectado agora.'
+    } else {
+        $pct = [int]("$sinal" -replace '\D', '')
+        $faixa = if ([int]("$canal" -replace '\D', '') -gt 14) { '5 GHz' } elseif ($canal) { '2,4 GHz' } else { '?' }
+        Write-Host "  Rede:        $ssid"
+        Write-Host "  Sinal:       $sinal"
+        Write-Host "  Padrão:      $radio   Canal: $canal ($faixa)"
+        if ($taxas.Count) { Write-Host "  Velocidade:  $($taxas -join ' / ') Mbps (recebe / envia)" }
+        if (-not $sinal) { Write-Host '  Sinal: não informado pelo Windows.' }
+        elseif ($pct -lt 40) { Aviso 'Sinal FRACO: aproxime do roteador, tire obstáculos ou use cabo/repetidor.' }
+        elseif ($pct -lt 60) { Aviso 'Sinal médio: pode oscilar em chamadas de vídeo.' }
+        else { Ok 'Sinal bom.' }
+        if ($sinal -and $faixa -eq '2,4 GHz' -and $pct -ge 60) { Write-Host '  Dica: se o roteador tiver rede 5 GHz, ela costuma ser mais rápida e estável perto dele.' }
+    }
+    $nQ = $quedas.Count
+    if ($nQ -ge 10) { Aviso "$nQ quedas do Wi-Fi nos últimos 7 dias: atualize o driver do Wi-Fi e confira o roteador." }
+    elseif ($nQ) { Write-Host "  Quedas nos últimos 7 dias: $nQ (desligar/hibernar o PC também conta)." }
+    else { Ok 'Nenhuma queda registrada nos últimos 7 dias.' }
+    if ($nQ) {
+        Write-Host '  Últimas quedas:'
+        $quedas | Select-Object -First 5 | ForEach-Object { Write-Host ('    {0:dd/MM HH:mm}' -f $_.TimeCreated) }
+    }
+    Escrever-Log "Wi-Fi: sinal $sinal, $nQ queda(s) em 7 dias"
+    if ($script:Automatico) { return }
+
+    Write-Host ''
+    if (Confirmar 'Gerar o relatório completo de Wi-Fi do Windows (últimos 3 dias, em HTML)?') {
+        Iniciar-Etapas 1
+        Etapa 'Gerando o relatório (até 1 minuto)...'
+        netsh wlan show wlanreport | Out-Null
+        Limpar-Linha
+        $rel = Join-Path $env:ProgramData 'Microsoft\Windows\WlanReport\wlan-report-latest.html'
+        if (Test-Path -LiteralPath $rel) {
+            $copia = Join-Path $PastaTI ('WiFi_{0}_{1:yyyy-MM-dd_HHmm}.html' -f $env:COMPUTERNAME, (Get-Date))
+            Copy-Item -LiteralPath $rel -Destination $copia -Force
+            Ok "Relatório salvo em $copia"
+            Start-Process explorer.exe -ArgumentList "/select,`"$copia`""
+        } else { Erro 'O Windows não gerou o relatório.' }
+    }
+}
+
+# ---------- Bateria ----------
+
+function Saude-Bateria {
+    Titulo 'Saúde da bateria'
+    if (-not (Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)) { Ok 'Este PC não tem bateria (desktop).'; return }
+    Iniciar-Etapas 1
+    Etapa 'Lendo a bateria...'
+    $projeto = @(Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue)
+    $cheia = @(Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue)
+    $ciclos = @(Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction SilentlyContinue)
+    $cargas = @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
+    Limpar-Linha
+    Write-Host ''
+    $saudes = @()
+    # As três classes não vêm na mesma ordem: o par de cada bateria é achado pelo InstanceName.
+    for ($i = 0; $i -lt [math]::Max(1, $projeto.Count); $i++) {
+        $inst = if ($i -lt $projeto.Count) { $projeto[$i].InstanceName } else { $null }
+        $p = if ($inst) { $projeto[$i].DesignedCapacity } else { $null }
+        $c = $cheia | Where-Object { $_.InstanceName -eq $inst } | Select-Object -First 1 -ExpandProperty FullChargedCapacity
+        $ci = $ciclos | Where-Object { $_.InstanceName -eq $inst } | Select-Object -First 1 -ExpandProperty CycleCount
+        if ($projeto.Count -gt 1) { Write-Host "--- Bateria $($i + 1) ---" -ForegroundColor DarkCyan }
+        if ($p -and $c) {
+            $saude = [math]::Round(100 * $c / $p)
+            $saudes += "$saude%"
+            Write-Host ('  Capacidade de fábrica: {0:N0} mWh' -f $p)
+            Write-Host ('  Capacidade atual:      {0:N0} mWh  ({1}% da original)' -f $c, $saude)
+            if ($saude -lt 60) { Aviso 'Bateria desgastada (abaixo de 60%): recomendo trocar.' }
+            elseif ($saude -lt 80) { Aviso 'Bateria com desgaste moderado (abaixo de 80%): dura menos que quando nova.' }
+            else { Ok 'Bateria em bom estado.' }
+        } else { Aviso 'O notebook não informa a capacidade da bateria ao Windows: veja o relatório da bateria (abaixo).' }
+        if ($ci) { Write-Host "  Ciclos de carga: $ci" }
+    }
+    foreach ($carga in $cargas) {
+        Write-Host "  Carga agora$(if ($cargas.Count -gt 1) { " ($($carga.DeviceID))" }): $($carga.EstimatedChargeRemaining)%$(if ($carga.BatteryStatus -eq 1) { ' (na bateria)' } else { ' (na tomada)' })"
+    }
+    Escrever-Log "Bateria: $(if ($saudes.Count) { ($saudes -join ', ') + ' da capacidade original' } else { 'capacidade não informada' })"
+    if ($script:Automatico) { return }
+
+    Write-Host ''
+    if (Confirmar 'Gerar o relatório completo da bateria do Windows (HTML, com histórico de uso)?') {
+        $rel = Join-Path $PastaTI ('Bateria_{0}_{1:yyyy-MM-dd}.html' -f $env:COMPUTERNAME, (Get-Date))
+        powercfg /batteryreport /output "$rel" | Out-Null
+        if (Test-Path -LiteralPath $rel) { Ok "Relatório salvo em $rel"; Start-Process explorer.exe -ArgumentList "/select,`"$rel`"" }
+        else { Erro 'O Windows não gerou o relatório.' }
+    }
+}
+
+# ---------- Programas ----------
+
+function Programas-Instalados {
+    Titulo 'Programas instalados e atualizações'
+    $usuario = Obter-UsuarioLogado
+    Iniciar-Etapas 1
+    Etapa 'Lendo os programas instalados...'
+    $lista = @(Listar-ProgramasInstalados $usuario)
+    Limpar-Linha
+    Write-Host "$($lista.Count) programa(s) instalado(s)."
+    Write-Host ''
+    Write-Host '  [1] Ver a lista (e salvar em .txt)'
+    Write-Host '  [2] Ver o que tem atualização (winget)'
+    Write-Host '  [3] Atualizar todos os programas (winget)'
+    Write-Host '  [0] Voltar'
+    $op = "$(Read-Host 'Escolha')".Trim()
+    if ($op -eq '1') {
+        $lista | Out-Host
+        $arquivo = Join-Path $PastaTI ('Programas_{0}_{1:yyyy-MM-dd}.txt' -f $env:COMPUTERNAME, (Get-Date))
+        $lista | Set-Content -Path $arquivo -Encoding UTF8
+        Ok "Lista salva em $arquivo"
+        Escrever-Log 'Listou os programas instalados'
+        return
+    }
+    if ($op -notin '2', '3') { return }
+    # O winget é um app por usuário; o admin não consegue listar a pasta WindowsApps, então o caminho
+    # vem do pacote instalado (Get-AppxPackage -AllUsers).
+    $winget = $null
+    $candidatos = @()
+    try {
+        $pacotes = Get-AppxPackage -AllUsers -Name Microsoft.DesktopAppInstaller -ErrorAction Stop | Sort-Object Version -Descending
+        $candidatos += @($pacotes | Where-Object InstallLocation | ForEach-Object { Join-Path $_.InstallLocation 'winget.exe' })
+    } catch {}
+    $candidatos += @(Get-Command winget.exe -ErrorAction SilentlyContinue | ForEach-Object Source)
+    # Confirma rodando: o Test-Path pode falhar na pasta protegida WindowsApps mesmo com o winget lá.
+    foreach ($c in $candidatos) {
+        try { $null = & $c --version 2>$null; if ($LASTEXITCODE -eq 0) { $winget = $c; break } } catch {}
+    }
+    if (-not $winget) { Erro 'winget não encontrado. Instale/atualize o "Instalador de Aplicativo" pela Microsoft Store.'; return }
+    $comum = '--accept-source-agreements', '--disable-interactivity'
+    if ($op -eq '2') {
+        & $winget upgrade --include-unknown @comum | Out-Host
+        Escrever-Log 'winget: consultou atualizações'
+    } else {
+        Aviso 'Programas abertos podem ser fechados durante a atualização. Pode levar vários minutos.'
+        if (-not (Confirmar 'Atualizar todos os programas agora?')) { return }
+        & $winget upgrade --all --silent --accept-package-agreements @comum | Out-Host
+        # -1978335189 = nenhuma atualização disponível.
+        if ($LASTEXITCODE -eq 0) { Ok 'Atualização concluída.' }
+        elseif ($LASTEXITCODE -eq -1978335189) { Ok 'Nenhum programa precisava de atualização.' } else { Aviso "O winget terminou com código $LASTEXITCODE: veja acima quais programas falharam." }
+        Write-Host 'Programas instalados só para o usuário (ex.: alguns Zoom, Spotify) são atualizados pelo próprio usuário.'
+        Escrever-Log "winget: atualizou programas (código $LASTEXITCODE)"
+    }
+}
+
+function Abrir-AssistenciaRapida {
+    Titulo 'Assistência Rápida (acesso remoto da Microsoft)'
+    Write-Host 'Quem ajuda: abre a Assistência Rápida, clica em "Ajudar alguém" e passa o código.'
+    Write-Host 'Quem recebe: abre aqui, digita o código e permite o acesso.'
+    $usuario = Obter-UsuarioLogado
+    $abrir = 'try { Start-Process "ms-quick-assist:" -ErrorAction Stop } catch { try { Start-Process "$env:SystemRoot\System32\quickassist.exe" -ErrorAction Stop } catch { exit 1 } }'
+    $r = Executar-ComoUsuario $usuario $abrir 30
+    if ($r -eq 0) { Ok "Assistência Rápida aberta na tela de $($usuario.Nome)." }
+    else {
+        Aviso 'Não consegui abrir na sessão do usuário logado.'
+        if (-not (Confirmar 'Abrir nesta janela (sessão de quem está usando o painel)?')) { return }
+        try { Start-Process 'ms-quick-assist:' -ErrorAction Stop; Ok 'Assistência Rápida aberta.' }
+        catch {
+            if (Test-Path "$env:SystemRoot\System32\quickassist.exe") { Start-Process "$env:SystemRoot\System32\quickassist.exe"; Ok 'Assistência Rápida aberta.' }
+            else { Start-Process 'ms-windows-store://pdp/?productid=9P7BP5VNWKX5'; Aviso 'Assistência Rápida não instalada: abri a Microsoft Store para instalar.' }
+        }
+    }
+    Escrever-Log 'Abriu a Assistência Rápida'
 }
 
 # ---------- Microsoft 365 ----------
@@ -1957,11 +2540,7 @@ function Limpar-CacheTeams {
     ) | ForEach-Object { Join-Path $usuario.Perfil $_ }
     Iniciar-Etapas (1 + $caches.Count)
     Etapa 'Fechando o Teams...'
-    # Só o Teams desse usuário: num PC com várias sessões, não fecha o Teams de outra pessoa.
-    $processos = @(Get-CimInstance Win32_Process -Filter "Name = 'ms-teams.exe' OR Name = 'Teams.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { -not $usuario.Sid -or (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $usuario.Sid })
-    foreach ($pr in $processos) { Stop-Process -Id $pr.ProcessId -Force -ErrorAction SilentlyContinue }
-    foreach ($pr in $processos) { Wait-Process -Id $pr.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }
+    Fechar-ProgramasDoUsuario $usuario 'ms-teams.exe', 'Teams.exe' | Out-Null
     foreach ($c in $caches) {
         Etapa 'Limpando o cache...'
         if (-not (Test-Path -LiteralPath $c)) { continue }
@@ -2040,7 +2619,7 @@ function Defender-Firewall {
             $cmd = "Set-MpPreference -DisableRealtimeMonitoring `$false; Set-NetFirewallProfile -All -Enabled True; Unregister-ScheduledTask -TaskName '$tarefa' -Confirm:`$false"
             $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -Command `"$cmd`""
             $quando = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(60)
-            Register-ScheduledTask -TaskName $tarefa -Action $acao -Trigger $quando -User 'SYSTEM' -RunLevel Highest -Force -ErrorAction Stop | Out-Null
+            Register-ScheduledTask -TaskName $tarefa -Action $acao -Trigger $quando -User 'SYSTEM' -RunLevel Highest -Settings (Configuracao-Tarefa) -Force -ErrorAction Stop | Out-Null
             Aviso ('A proteção volta SOZINHA às {0:HH:mm} (daqui a 60 min). Para religar antes, volte aqui e escolha 2.' -f (Get-Date).AddMinutes(60))
         } catch {
             Aviso "Não consegui agendar a religação automática ($($_.Exception.Message)). Lembre de voltar aqui e LIGAR a proteção."
@@ -2161,6 +2740,9 @@ function Checkup-Completo {
         @('Dispositivos com erro', ${function:Dispositivos-ComErro}),
         @('Drivers desconhecidos', ${function:Drivers-Desconhecidos}),
         @('BitLocker', ${function:Status-BitLocker}),
+        @('Bateria', ${function:Saude-Bateria}),
+        @('Câmera, microfone e som', ${function:Audio-Camera}),
+        @('Wi-Fi', ${function:Diagnostico-WiFi}),
         @('Vínculo com a Microsoft', ${function:Status-Microsoft365}),
         @('Conectividade', ${function:Testar-Conexao})
     )
@@ -2196,6 +2778,7 @@ $grupos = [ordered]@{
     'MANUTENÇÃO DO SISTEMA' = @(
         @('Limpeza de arquivos temporários', ${function:Limpar-Temporarios}),
         @('Limpeza de disco avançada', ${function:Limpeza-Avancada}),
+        @('O que mais ocupa espaço no disco (maiores pastas)', ${function:Maiores-Pastas}),
         @('Verificar e reparar arquivos do Windows (SFC)', ${function:Reparar-ArquivosWindows}),
         @('Reparar a imagem do Windows (DISM)', ${function:Reparar-ImagemWindows}),
         @('Verificar o disco C:', ${function:Verificar-Disco}),
@@ -2210,6 +2793,7 @@ $grupos = [ordered]@{
         @('Reset de rede (IP, Winsock e DNS)', ${function:Reset-Rede}),
         @('Informações de rede', ${function:Info-Rede}),
         @('Testes de conectividade', ${function:Testar-Conexao}),
+        @('Diagnóstico de Wi-Fi (sinal e quedas)', ${function:Diagnostico-WiFi}),
         @('Limpar cache de DNS', ${function:Limpar-DNS}),
         @('Abrir Conexões de Rede', ${function:Abrir-ConexoesRede})
     )
@@ -2223,6 +2807,8 @@ $grupos = [ordered]@{
         @('Monitor de recursos e processos', ${function:Monitor-Recursos}),
         @('Eventos críticos recentes (tela azul, desligamentos...)', ${function:Eventos-Criticos}),
         @('Diagnóstico de lentidão (por que o PC está lento?)', ${function:Diagnostico-Lentidao}),
+        @('Câmera, microfone e som (reuniões)', ${function:Audio-Camera}),
+        @('Saúde da bateria (notebook)', ${function:Saude-Bateria}),
         @('Check-up completo (relatório para o chamado)', ${function:Checkup-Completo})
     )
     'DRIVERS E ATUALIZAÇÕES' = @(
@@ -2231,7 +2817,8 @@ $grupos = [ordered]@{
         @('Atualizar drivers (Windows Update)', ${function:Atualizar-Drivers}),
         @('Backup dos drivers', ${function:Backup-Drivers}),
         @('Restaurar drivers de um backup (após formatar)', ${function:Restaurar-Drivers}),
-        @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows})
+        @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows}),
+        @('Programas instalados e atualizações (winget)', ${function:Programas-Instalados})
     )
     'DADOS DO USUÁRIO' = @(
         @('Backup dos dados do usuário (pastas, favoritos, Wi-Fi...)', ${function:Backup-DadosUsuario}),
@@ -2240,13 +2827,18 @@ $grupos = [ordered]@{
     'MICROSOFT 365' = @(
         @('Vínculo com a Microsoft (Entra/Intune)', ${function:Status-Microsoft365}),
         @('Sincronizar com o Intune', ${function:Sincronizar-Intune}),
-        @('Limpar cache do Teams', ${function:Limpar-CacheTeams})
+        @('Limpar cache do Teams', ${function:Limpar-CacheTeams}),
+        @('Login do Office/Teams travado (pede senha, conta errada)', ${function:Limpar-LoginOffice}),
+        @('Reparar Office e Outlook', ${function:Reparar-Office})
     )
     'SEGURANÇA' = @(
         @('Desligar/ligar Defender e Firewall', ${function:Defender-Firewall}),
         @('Situação do BitLocker (chave de recuperação)', ${function:Status-BitLocker})
     )
-    'TI'        = @(, @('Ver registro de ações deste PC', ${function:Ver-Log}))
+    'TI' = @(
+        @('Abrir a Assistência Rápida (acesso remoto)', ${function:Abrir-AssistenciaRapida}),
+        @('Ver registro de ações deste PC', ${function:Ver-Log})
+    )
 }
 
 # Numera em sequência: $opcoes['n'] = @(texto, função); $numeros['GRUPO'] = números do grupo.

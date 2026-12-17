@@ -1,4 +1,4 @@
-# Painel de Suporte TI — v3.0
+# Painel de Suporte TI — v3.1.0
 
 Menu em PowerShell com as rotinas de suporte mais comuns em PCs Windows 10/11. Tudo o que é feito fica registrado em log.
 
@@ -21,12 +21,20 @@ $SharePointEmpresa = 'suaempresa.sharepoint.com'
 | Problema | Use, nesta ordem |
 |---|---|
 | PC lento | Diagnóstico de lentidão → Programas que abrem com o Windows → Limpeza de temporários |
+| Disco cheio | O que mais ocupa espaço no disco → Limpeza de temporários → Limpeza de disco avançada |
 | Sem internet | Testes de conectividade → Limpar cache de DNS → Reset de rede |
+| Wi-Fi fraco ou caindo | Diagnóstico de Wi-Fi → Atualizar drivers |
 | Impressora não imprime | Limpar fila de impressão → Listar impressoras |
 | Windows com erros ou travando | Eventos críticos → SFC → DISM → SFC de novo |
 | Tela azul ou desliga sozinho | Eventos críticos → Saúde do disco → Dispositivos com erro |
 | Aparelho sem funcionar após formatar | Drivers desconhecidos → Atualizar drivers |
-| Teams ou Outlook com problema | Limpar cache do Teams → Vínculo com a Microsoft |
+| Office/Teams pede senha ou entra com conta errada | Login do Office/Teams travado → Vínculo com a Microsoft |
+| Outlook com pastas vazias, lento ou travando | Reparar Office e Outlook (modo de segurança → recriar cache → reparo rápido) |
+| Teams estranho ou lento | Limpar cache do Teams |
+| Câmera ou microfone não funciona na reunião | Câmera, microfone e som |
+| Notebook com bateria durando pouco | Saúde da bateria |
+| Programas desatualizados | Programas instalados e atualizações |
+| Atender a pessoa remotamente | Abrir a Assistência Rápida |
 | Abrir chamado ou não sabe a causa | Check-up completo (anexe o `.txt` ao chamado) |
 | Vai formatar ou trocar de PC | Veja [Formatar ou trocar de PC](#formatar-ou-trocar-de-pc) |
 
@@ -34,20 +42,27 @@ $SharePointEmpresa = 'suaempresa.sharepoint.com'
 
 | Grupo | O que faz |
 |---|---|
-| Manutenção | Limpezas, SFC, DISM, chkdsk, saúde do disco, corrigir registro, ponto de restauração, serviços travados, programas de inicialização, data e hora |
-| Rede | Reset de rede, informações, teste de conexão (roteador, internet, Microsoft 365, Teams), limpar DNS |
+| Manutenção | Limpezas, maiores pastas do disco, SFC, DISM, chkdsk, saúde do disco, corrigir registro, ponto de restauração, serviços travados, programas de inicialização, data e hora |
+| Rede | Reset de rede, informações, teste de conexão (roteador, internet, Microsoft 365, Teams), **Wi-Fi**, limpar DNS |
 | Impressão | Destravar a fila e listar impressoras |
-| Diagnóstico | Informações e ficha do PC, processos, eventos críticos, **lentidão** e **check-up completo** |
-| Drivers | Dispositivos com erro, **drivers desconhecidos**, atualizar, backup e restauração |
+| Diagnóstico | Informações e ficha do PC, processos, eventos críticos, **lentidão**, câmera/microfone/som, bateria e **check-up completo** |
+| Drivers e atualizações | Dispositivos com erro, **drivers desconhecidos**, atualizar, backup e restauração, Windows Update, programas (winget) |
 | Dados do usuário | Backup e restauração de pastas, favoritos, assinaturas, Wi-Fi e impressoras |
-| Microsoft 365 | Vínculo com Entra ID, sincronizar Intune, limpar cache do Teams |
+| Microsoft 365 | Vínculo com Entra ID, sincronizar Intune, cache do Teams, **login travado**, **reparar Office/Outlook** |
 | Segurança | Defender e Firewall, **BitLocker** |
+| TI | Assistência Rápida, registro de ações |
 
 Tarefas longas mostram uma barra com o tempo restante aproximado: `[██████░░░░] 3/6 ~1 min  Testando Teams...`
 
 ## Destaques
 
 - **Lentidão:** mede processador, memória e disco por 15 s e lista as causas prováveis (antivírus, Windows Update, HD mecânico, pouca RAM, muitos programas na inicialização...). Rode **quando o PC estiver lento**.
+- **Login do Office/Teams travado:** fecha Office e Teams do usuário e apaga as contas salvas (credenciais, cache e licença). Ele entra de novo com a conta da empresa; arquivos e e-mails não são tocados.
+- **Reparar Office e Outlook:** reparo rápido ou online do Office, recriar o cache do Outlook (o arquivo antigo é renomeado, não apagado) e abrir o Outlook em modo de segurança.
+- **Câmera, microfone e som:** mostra os aparelhos e se a privacidade do Windows está bloqueando câmera/microfone (no PC, para o usuário ou para o Teams). Libera e reinicia o áudio.
+- **Maiores pastas do disco:** mede o `C:` e o perfil do usuário, lista o que mais ocupa e os arquivos acima de 500 MB, com dica do que pode ser limpo.
+- **Wi-Fi:** sinal, faixa (2,4 ou 5 GHz), velocidade e quedas dos últimos 7 dias; gera o relatório de Wi-Fi do Windows.
+- **Bateria:** capacidade atual comparada à de fábrica, ciclos de carga e relatório da bateria do Windows.
 - **Check-up completo:** roda todos os diagnósticos sem alterar nada e gera um `.txt` para anexar ao chamado (1 a 2 min).
 - **Drivers desconhecidos:** identifica, sem internet, o tipo e o fabricante prováveis de cada aparelho sem driver e pesquisa o ID no navegador.
 - **BitLocker:** mostra se o disco está criptografado e se a chave de recuperação está no Entra ID. Permite ver a chave, enviá-la ao Entra ID e suspender a proteção para atualizar a BIOS.
@@ -88,6 +103,9 @@ Na restauração, os backups do pendrive aparecem numa lista, mesmo que o pendri
 - **Backup com Wi-Fi** guarda as senhas em texto: proteja o pendrive.
 - **Chave do BitLocker:** não envie por e-mail ou chat.
 - **Reset de rede** só vale depois de reiniciar, e o acesso remoto cai no reinício.
+- **Login travado** desconecta o Office e o Teams: a pessoa precisa saber a senha da conta da empresa.
+- **Recriar o cache do Outlook** baixa a caixa de novo do servidor: em caixas grandes pode levar horas.
+- **Atualizar todos os programas** pode fechar programas abertos.
 - **Corrigir registro** só remove o que aponta, com certeza, para arquivo inexistente. Antes, faz ponto de restauração e backup `.reg`.
 - **SFC, DISM e atualização de drivers** podem levar vários minutos: não feche a janela.
 
@@ -105,9 +123,16 @@ Na restauração, os backups do pendrive aparecem numa lista, mesmo que o pendri
 | Intune | Gerenciamento dos PCs da empresa pela Microsoft (políticas e programas). |
 | BitLocker | Criptografia do disco. Sem a chave de recuperação, os dados ficam inacessíveis. |
 | OneDrive | Armazenamento em nuvem da Microsoft; pastas nele já têm cópia online. |
+| OST | Cópia local da caixa do Outlook. Pode ser recriada: tudo volta do servidor. |
+| winget | Gerenciador de programas do Windows, usado para atualizar programas de uma vez. |
+| Assistência Rápida | Acesso remoto da Microsoft que já vem no Windows (Quick Assist). |
 
 ## Para quem mantém
 
-- A versão fica em `$VersaoPainel`, no início do `PainelTI.ps1`, e aparece no menu e no log. Suba para 3.1, 3.2... nos ajustes e para 4.0 em mudanças grandes.
+- **Versionamento semântico** (`MAIOR.MENOR.CORREÇÃO`), em `$VersaoPainel` no início do `PainelTI.ps1` (aparece no menu, no log e no check-up):
+  - **CORREÇÃO** (3.1.**1**): só conserto de bug.
+  - **MENOR** (3.**2**.0): opção nova ou melhoria que não muda o uso.
+  - **MAIOR** (**4**.0.0): mudança que quebra o uso anterior (ex.: backups antigos deixam de ser lidos).
+- Cada versão é registrada no [CHANGELOG.md](CHANGELOG.md) e marcada no git com a tag `vX.Y.Z`.
 - Os números do menu são gerados em sequência. Para incluir uma opção, adicione-a no grupo certo em `$grupos`: a numeração se ajusta sozinha.
 - O `.bat` lê o script como texto. Assim, funciona com política que bloqueia `.ps1` e com qualquer nome de pasta.
