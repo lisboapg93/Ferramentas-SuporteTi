@@ -21,7 +21,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 # Versão do painel (versionamento semântico, MAIOR.MENOR.CORREÇÃO): aparece no menu, no log e no check-up.
 #   CORREÇÃO (3.1.1): só correção de bug.  MENOR (3.2.0): opção nova ou melhoria.  MAIOR (4.0.0): mudança que quebra
 #   o uso anterior (ex.: formato de backup incompatível). Registre cada versão no CHANGELOG.md.
-$VersaoPainel = '3.1.0'
+$VersaoPainel = '3.1.1'
 
 # Ajuste aqui o endereço do SharePoint da sua empresa (usado no teste de conexão).
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
@@ -88,7 +88,40 @@ function Confirmar([string]$pergunta) {
     if ($script:Automatico) { return $false }
     Limpar-Linha
     $r = Read-Host "$pergunta (S/N)"
-    return $r -match '^[sS]'
+    return "$r".Trim() -match '^[sSyY]'
+}
+
+# Testa a internet (até 4 s) e mostra o resultado.
+function Mostrar-Internet {
+    $online = $false
+    try {
+        $tcp = New-Object Net.Sockets.TcpClient
+        $online = $tcp.ConnectAsync('www.msftconnecttest.com', 80).Wait(4000) -and $tcp.Connected
+        $tcp.Close()
+    } catch {}
+    if ($online) { Ok 'Internet detectada.' } else { Aviso 'Não consegui detectar internet (pode ser proxy/firewall da empresa).' }
+}
+
+# Para escolhas dentro de uma opção que precisam de internet: avisa, testa e pergunta. "Não" cancela.
+function Confirmar-Internet([string]$tempo) {
+    if ($script:Automatico) { return $false }
+    Aviso "Precisa de internet$(if ($tempo) { " e pode levar $tempo" })."
+    Mostrar-Internet
+    return (Confirmar 'O PC está com internet? Começar agora')
+}
+
+# Antes de qualquer opção do menu: mostra o tempo estimado (e a internet, se precisar) e pede confirmação.
+# "Não" volta ao menu sem fazer nada.
+function Confirmar-Opcao($opcao) {
+    Write-Host ''
+    Write-Host "=== $($opcao[0]) ===" -ForegroundColor Cyan
+    Write-Host "Tempo estimado: $($opcao[2])"
+    if ($opcao.Count -gt 3 -and $opcao[3]) {
+        Aviso 'Esta opção precisa de internet.'
+        Mostrar-Internet
+        return (Confirmar 'O PC está com internet? Começar agora')
+    }
+    return (Confirmar 'Começar agora')
 }
 
 function Pausar { Limpar-Linha; Write-Host ''; Read-Host 'Enter para voltar ao menu' | Out-Null }
@@ -205,7 +238,7 @@ function Reparar-ArquivosWindows {
 
 function Reparar-ImagemWindows {
     Titulo 'Reparo da imagem do Windows (DISM)'
-    Aviso 'Precisa de internet e pode levar de 15 a 30 minutos. Depois, rode o SFC de novo.'
+    Aviso 'Não feche a janela. Depois, rode o SFC de novo.'
     DISM /Online /Cleanup-Image /RestoreHealth
     if ($LASTEXITCODE -ne 0) { Erro "O DISM falhou (código $LASTEXITCODE). Confira a internet e tente de novo." }
     Escrever-Log "DISM RestoreHealth executado (código $LASTEXITCODE)"
@@ -979,7 +1012,7 @@ function Especificacoes-Computador {
 
     Limpar-Linha
     foreach ($l in $linhas) {
-        if ($l -like '---*') { Write-Host $l -ForegroundColor DarkCyan } elseif ($l -like '  `[!`]*') { Write-Host $l -ForegroundColor Yellow } else { Write-Host $l }
+        if ($l -like '---*') { Write-Host $l -ForegroundColor DarkCyan } elseif ($l.StartsWith('  [!]')) { Write-Host $l -ForegroundColor Yellow } else { Write-Host $l }
     }
     Write-Host ''
     if (Confirmar 'Salvar esta ficha em arquivo .txt?') {
@@ -1020,10 +1053,11 @@ function Diagnostico-Lentidao {
 
     # 1. Processador: média de 5 leituras + quanto cada processo usou nesse intervalo.
     Etapa 'Medindo o processador (5 s)...'
-    $antes = @{}; Get-Process | ForEach-Object { if ($null -ne $_.CPU) { $antes[$_.Id] = $_.CPU } }
     # Primeira leitura descartada: o contador devolve a média desde a última consulta (pode ser de minutos atrás).
     $null = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
     $null = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+    $null = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+    $antes = @{}; Get-Process | ForEach-Object { if ($null -ne $_.CPU) { $antes[$_.Id] = $_.CPU } }
     $relogio = [Diagnostics.Stopwatch]::StartNew()
     $amostras = foreach ($i in 1..5) {
         (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
@@ -1120,7 +1154,7 @@ function Diagnostico-Lentidao {
 
     Limpar-Linha
     Write-Host ''
-    foreach ($l in $linhas) { Write-Host $l -ForegroundColor $(if ($l -like '  `[!`]*') { 'Yellow' } elseif ($l -like '  `[OK`]*') { 'Green' } else { 'Gray' }) }
+    foreach ($l in $linhas) { Write-Host $l -ForegroundColor $(if ($l.StartsWith('  [!]')) { 'Yellow' } elseif ($l.StartsWith('  [OK]')) { 'Green' } else { 'Gray' }) }
     Write-Host ''
     if ($causas.Count) {
         Write-Host 'POSSÍVEIS CAUSAS DA LENTIDÃO' -ForegroundColor Cyan
@@ -1378,7 +1412,6 @@ function Drivers-Desconhecidos {
 
 function Atualizar-Drivers {
     Titulo 'Atualizar drivers pelo Windows Update'
-    Aviso 'A busca pode levar alguns minutos.'
     Iniciar-Etapas 1
     Etapa 'Procurando drivers no Windows Update...'
     $wu = Get-Service wuauserv -ErrorAction SilentlyContinue
@@ -1809,7 +1842,10 @@ function Backup-DadosUsuario {
     }
     Etapa 'Exportando impressoras (pode demorar)...'
     if ($impressoras) {
-        & $PrintBrm -b -f (Join-Path $destino 'Impressoras.printerExport') | Out-Null
+        # O PrintBrm não sobrescreve: um backup repetido no mesmo dia falharia.
+        $arqImp = Join-Path $destino 'Impressoras.printerExport'
+        Remove-Item -LiteralPath $arqImp -Force -ErrorAction SilentlyContinue
+        & $PrintBrm -b -f $arqImp | Out-Null
         if ($LASTEXITCODE -ne 0) { $falhas += 'Impressoras'; $impressoras = $false }
     }
     Etapa 'Gravando o resumo do backup...'
@@ -1969,6 +2005,8 @@ function Fechar-ProgramasDoUsuario($usuario, [string[]]$executaveis) {
 # Devolve quantos arquivos sobraram (em uso).
 function Esvaziar-Pasta([string]$pasta) {
     if (-not (Test-Path -LiteralPath $pasta)) { return 0 }
+    # A própria pasta sendo uma junção: não mexe (apagaria o conteúdo do destino).
+    if ((Get-Item -LiteralPath $pasta -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return 0 }
     foreach ($f in @(Listar-Itens $pasta)) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
     # Pastas da mais funda para a mais rasa. Directory.Delete sem recursão: falha (sem perguntar nada)
     # se ainda houver arquivo em uso; numa junção, apaga só o atalho, não o destino.
@@ -2101,6 +2139,7 @@ function Reparar-Office {
         { $_ -in '1', '2' } {
             if (-not ($c2r -and (Test-Path -LiteralPath $exeC2R))) { Erro 'Reparo indisponível neste Office.'; return }
             $tipo = if ($op -eq '1') { 'QuickRepair' } else { 'FullRepair' }
+            if ($op -eq '2' -and -not (Confirmar-Internet '20 minutos ou mais')) { return }
             Aviso 'Os programas do Office serão fechados: peça para salvar os documentos.'
             if (-not (Confirmar 'Iniciar o reparo?')) { return }
             $cultura = if ($c2r.ClientCulture) { $c2r.ClientCulture } else { 'pt-br' }
@@ -2298,7 +2337,7 @@ function Maiores-Pastas {
         }
     }
     Mostrar "Disco $env:SystemDrive (pastas e arquivos principais)" $raizRes 12
-    if (@($perfilRes).Count) { Mostrar "Perfil de $($usuario.Nome)" $perfilRes 12 }
+    if ($noPerfil.Count) { Mostrar "Perfil de $($usuario.Nome)" $perfilRes 12 }
     if ($grandes.Count) {
         Write-Host ''
         Write-Host 'Arquivos de 500 MB ou mais' -ForegroundColor DarkCyan
@@ -2329,7 +2368,13 @@ function Diagnostico-WiFi {
     $taxas = @($saida | Where-Object { $_ -match '\(Mbps\)\s*:' } | ForEach-Object { ($_ -split ':', 2)[1].Trim() })
     Etapa 'Contando as quedas dos últimos 7 dias...'
     # 8003 = desconectado da rede sem fio.
-    $quedas = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-WLAN-AutoConfig/Operational'; Id = 8003; StartTime = (Get-Date).AddDays(-7) } -MaxEvents 500 -ErrorAction SilentlyContinue)
+    $quedas = @(); $semHistorico = $false
+    try {
+        $quedas = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-WLAN-AutoConfig/Operational'; Id = 8003; StartTime = (Get-Date).AddDays(-7) } -MaxEvents 500 -ErrorAction Stop)
+    } catch {
+        # "Nenhum evento" é normal; qualquer outro erro = log desligado ou sem acesso.
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { $semHistorico = $true }
+    }
     Limpar-Linha
 
     Write-Host ''
@@ -2349,7 +2394,8 @@ function Diagnostico-WiFi {
         if ($sinal -and $faixa -eq '2,4 GHz' -and $pct -ge 60) { Write-Host '  Dica: se o roteador tiver rede 5 GHz, ela costuma ser mais rápida e estável perto dele.' }
     }
     $nQ = $quedas.Count
-    if ($nQ -ge 10) { Aviso "$nQ quedas do Wi-Fi nos últimos 7 dias: atualize o driver do Wi-Fi e confira o roteador." }
+    if ($semHistorico) { Aviso 'Não consegui ler o histórico de quedas do Wi-Fi (log do Windows desativado ou sem acesso).' }
+    elseif ($nQ -ge 10) { Aviso "$nQ quedas do Wi-Fi nos últimos 7 dias: atualize o driver do Wi-Fi e confira o roteador." }
     elseif ($nQ) { Write-Host "  Quedas nos últimos 7 dias: $nQ (desligar/hibernar o PC também conta)." }
     else { Ok 'Nenhuma queda registrada nos últimos 7 dias.' }
     if ($nQ) {
@@ -2447,6 +2493,7 @@ function Programas-Instalados {
         return
     }
     if ($op -notin '2', '3') { return }
+    if (-not (Confirmar-Internet $(if ($op -eq '3') { 'vários minutos' } else { '' }))) { return }
     # O winget é um app por usuário; o admin não consegue listar a pasta WindowsApps, então o caminho
     # vem do pacote instalado (Get-AppxPackage -AllUsers).
     $winget = $null
@@ -2544,8 +2591,7 @@ function Limpar-CacheTeams {
     foreach ($c in $caches) {
         Etapa 'Limpando o cache...'
         if (-not (Test-Path -LiteralPath $c)) { continue }
-        Get-ChildItem -LiteralPath $c -Force -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
-        $sobrou = @(Get-ChildItem -LiteralPath $c -Recurse -Force -File -ErrorAction SilentlyContinue).Count
+        $sobrou = Esvaziar-Pasta $c
         if ($sobrou) { Aviso "$c : $sobrou arquivo(s) em uso não foram apagados (o Teams ainda está aberto?)." } else { Ok "Limpo: $c" }
     }
     Ok 'Peça para a pessoa abrir o Teams de novo.'
@@ -2776,72 +2822,73 @@ function Checkup-Completo {
 # Grupo com uma opção só precisa da vírgula na frente: @(, @('...', ...)).
 $grupos = [ordered]@{
     'MANUTENÇÃO DO SISTEMA' = @(
-        @('Limpeza de arquivos temporários', ${function:Limpar-Temporarios}),
-        @('Limpeza de disco avançada', ${function:Limpeza-Avancada}),
-        @('O que mais ocupa espaço no disco (maiores pastas)', ${function:Maiores-Pastas}),
-        @('Verificar e reparar arquivos do Windows (SFC)', ${function:Reparar-ArquivosWindows}),
-        @('Reparar a imagem do Windows (DISM)', ${function:Reparar-ImagemWindows}),
-        @('Verificar o disco C:', ${function:Verificar-Disco}),
-        @('Saúde do disco (HD/SSD)', ${function:Saude-Disco}),
-        @('Corrigir registro do Windows (entradas quebradas)', ${function:Corrigir-Registro}),
-        @('Criar ponto de restauração', ${function:Criar-PontoRestauracao}),
-        @('Reiniciar serviços travados (impressão, Update, pesquisa)', ${function:Reiniciar-Servicos}),
-        @('Programas que abrem com o Windows', ${function:Programas-Inicializacao}),
-        @('Sincronizar data e hora', ${function:Sincronizar-Horario})
+        @('Limpeza de arquivos temporários', ${function:Limpar-Temporarios}, '1 a 5 minutos'),
+        @('Limpeza de disco avançada', ${function:Limpeza-Avancada}, '5 a 30 minutos'),
+        @('O que mais ocupa espaço no disco (maiores pastas)', ${function:Maiores-Pastas}, '1 a 5 minutos'),
+        @('Verificar e reparar arquivos do Windows (SFC)', ${function:Reparar-ArquivosWindows}, '10 a 20 minutos'),
+        @('Reparar a imagem do Windows (DISM)', ${function:Reparar-ImagemWindows}, '15 a 30 minutos', $true),
+        @('Verificar o disco C:', ${function:Verificar-Disco}, '5 a 15 minutos'),
+        @('Saúde do disco (HD/SSD)', ${function:Saude-Disco}, 'menos de 30 segundos'),
+        @('Corrigir registro do Windows (entradas quebradas)', ${function:Corrigir-Registro}, '1 a 3 minutos'),
+        @('Criar ponto de restauração', ${function:Criar-PontoRestauracao}, '1 a 3 minutos'),
+        @('Reiniciar serviços travados (impressão, Update, pesquisa)', ${function:Reiniciar-Servicos}, 'menos de 1 minuto'),
+        @('Programas que abrem com o Windows', ${function:Programas-Inicializacao}, 'menos de 30 segundos'),
+        @('Sincronizar data e hora', ${function:Sincronizar-Horario}, 'menos de 30 segundos')
     )
     'REDE E INTERNET' = @(
-        @('Reset de rede (IP, Winsock e DNS)', ${function:Reset-Rede}),
-        @('Informações de rede', ${function:Info-Rede}),
-        @('Testes de conectividade', ${function:Testar-Conexao}),
-        @('Diagnóstico de Wi-Fi (sinal e quedas)', ${function:Diagnostico-WiFi}),
-        @('Limpar cache de DNS', ${function:Limpar-DNS}),
-        @('Abrir Conexões de Rede', ${function:Abrir-ConexoesRede})
+        @('Reset de rede (IP, Winsock e DNS)', ${function:Reset-Rede}, 'cerca de 1 minuto (e depois reiniciar o PC)'),
+        @('Informações de rede', ${function:Info-Rede}, 'menos de 10 segundos'),
+        @('Testes de conectividade', ${function:Testar-Conexao}, '30 segundos a 1 minuto'),
+        @('Diagnóstico de Wi-Fi (sinal e quedas)', ${function:Diagnostico-WiFi}, 'menos de 30 segundos (relatório opcional: +1 minuto)'),
+        @('Limpar cache de DNS', ${function:Limpar-DNS}, 'menos de 10 segundos'),
+        @('Abrir Conexões de Rede', ${function:Abrir-ConexoesRede}, 'imediato')
     )
     'IMPRESSÃO' = @(
-        @('Limpar fila de impressão travada', ${function:Limpar-FilaImpressao}),
-        @('Listar impressoras', ${function:Listar-Impressoras})
+        @('Limpar fila de impressão travada', ${function:Limpar-FilaImpressao}, 'menos de 1 minuto'),
+        @('Listar impressoras', ${function:Listar-Impressoras}, 'menos de 10 segundos')
     )
     'DIAGNÓSTICO' = @(
-        @('Informações do sistema', ${function:Info-Sistema}),
-        @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador}),
-        @('Monitor de recursos e processos', ${function:Monitor-Recursos}),
-        @('Eventos críticos recentes (tela azul, desligamentos...)', ${function:Eventos-Criticos}),
-        @('Diagnóstico de lentidão (por que o PC está lento?)', ${function:Diagnostico-Lentidao}),
-        @('Câmera, microfone e som (reuniões)', ${function:Audio-Camera}),
-        @('Saúde da bateria (notebook)', ${function:Saude-Bateria}),
-        @('Check-up completo (relatório para o chamado)', ${function:Checkup-Completo})
+        @('Informações do sistema', ${function:Info-Sistema}, 'menos de 10 segundos'),
+        @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador}, '10 a 30 segundos'),
+        @('Monitor de recursos e processos', ${function:Monitor-Recursos}, 'menos de 10 segundos'),
+        @('Eventos críticos recentes (tela azul, desligamentos...)', ${function:Eventos-Criticos}, '30 segundos a 2 minutos'),
+        @('Diagnóstico de lentidão (por que o PC está lento?)', ${function:Diagnostico-Lentidao}, 'cerca de 30 segundos'),
+        @('Câmera, microfone e som (reuniões)', ${function:Audio-Camera}, 'menos de 10 segundos'),
+        @('Saúde da bateria (notebook)', ${function:Saude-Bateria}, 'menos de 10 segundos'),
+        @('Check-up completo (relatório para o chamado)', ${function:Checkup-Completo}, '1 a 2 minutos')
     )
     'DRIVERS E ATUALIZAÇÕES' = @(
-        @('Dispositivos com erro', ${function:Dispositivos-ComErro}),
-        @('Drivers desconhecidos (identificar o aparelho)', ${function:Drivers-Desconhecidos}),
-        @('Atualizar drivers (Windows Update)', ${function:Atualizar-Drivers}),
-        @('Backup dos drivers', ${function:Backup-Drivers}),
-        @('Restaurar drivers de um backup (após formatar)', ${function:Restaurar-Drivers}),
-        @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows}),
-        @('Programas instalados e atualizações (winget)', ${function:Programas-Instalados})
+        @('Dispositivos com erro', ${function:Dispositivos-ComErro}, 'menos de 10 segundos'),
+        @('Drivers desconhecidos (identificar o aparelho)', ${function:Drivers-Desconhecidos}, 'menos de 30 segundos'),
+        @('Atualizar drivers (Windows Update)', ${function:Atualizar-Drivers}, '5 a 30 minutos', $true),
+        @('Backup dos drivers', ${function:Backup-Drivers}, '2 a 10 minutos'),
+        @('Restaurar drivers de um backup (após formatar)', ${function:Restaurar-Drivers}, '5 a 20 minutos'),
+        @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows}, 'menos de 1 minuto (o download continua em segundo plano)', $true),
+        @('Programas instalados e atualizações (winget)', ${function:Programas-Instalados}, 'menos de 30 segundos para listar; atualizar leva de 5 a 30 minutos')
     )
     'DADOS DO USUÁRIO' = @(
-        @('Backup dos dados do usuário (pastas, favoritos, Wi-Fi...)', ${function:Backup-DadosUsuario}),
-        @('Restaurar dados do usuário (após formatar)', ${function:Restaurar-DadosUsuario})
+        @('Backup dos dados do usuário (pastas, favoritos, Wi-Fi...)', ${function:Backup-DadosUsuario}, 'de minutos a horas (depende de quantos arquivos o usuário tem)'),
+        @('Restaurar dados do usuário (após formatar)', ${function:Restaurar-DadosUsuario}, 'de minutos a horas (depende do tamanho do backup)')
     )
     'MICROSOFT 365' = @(
-        @('Vínculo com a Microsoft (Entra/Intune)', ${function:Status-Microsoft365}),
-        @('Sincronizar com o Intune', ${function:Sincronizar-Intune}),
-        @('Limpar cache do Teams', ${function:Limpar-CacheTeams}),
-        @('Login do Office/Teams travado (pede senha, conta errada)', ${function:Limpar-LoginOffice}),
-        @('Reparar Office e Outlook', ${function:Reparar-Office})
+        @('Vínculo com a Microsoft (Entra/Intune)', ${function:Status-Microsoft365}, 'menos de 30 segundos'),
+        @('Sincronizar com o Intune', ${function:Sincronizar-Intune}, '1 a 2 minutos', $true),
+        @('Limpar cache do Teams', ${function:Limpar-CacheTeams}, 'cerca de 1 minuto'),
+        @('Login do Office/Teams travado (pede senha, conta errada)', ${function:Limpar-LoginOffice}, '1 a 2 minutos'),
+        @('Reparar Office e Outlook', ${function:Reparar-Office}, '5 a 60 minutos (depende do reparo escolhido)')
     )
     'SEGURANÇA' = @(
-        @('Desligar/ligar Defender e Firewall', ${function:Defender-Firewall}),
-        @('Situação do BitLocker (chave de recuperação)', ${function:Status-BitLocker})
+        @('Desligar/ligar Defender e Firewall', ${function:Defender-Firewall}, 'menos de 1 minuto'),
+        @('Situação do BitLocker (chave de recuperação)', ${function:Status-BitLocker}, 'menos de 30 segundos')
     )
     'TI' = @(
-        @('Abrir a Assistência Rápida (acesso remoto)', ${function:Abrir-AssistenciaRapida}),
-        @('Ver registro de ações deste PC', ${function:Ver-Log})
+        @('Abrir a Assistência Rápida (acesso remoto)', ${function:Abrir-AssistenciaRapida}, 'menos de 1 minuto', $true),
+        @('Ver registro de ações deste PC', ${function:Ver-Log}, 'imediato')
     )
 }
 
-# Numera em sequência: $opcoes['n'] = @(texto, função); $numeros['GRUPO'] = números do grupo.
+# Cada opção: @(texto, função, tempo estimado[, $true se precisa de internet]).
+# Numera em sequência: $opcoes['n'] = a opção; $numeros['GRUPO'] = números do grupo.
 $opcoes = [ordered]@{}
 $numeros = [ordered]@{}
 foreach ($g in $grupos.Keys) {
@@ -2887,6 +2934,7 @@ while ($true) {
     $escolha = (Read-Host 'Escolha uma opção').Trim()
     if ($escolha -eq '0') { Escrever-Log 'Painel fechado'; break }
     if ($opcoes.Contains($escolha)) {
+        if (-not (Confirmar-Opcao $opcoes[$escolha])) { continue }
         try { & $opcoes[$escolha][1] }
         catch { Erro $_.Exception.Message; Escrever-Log "ERRO na opção ${escolha}: $($_.Exception.Message)" }
         Pausar

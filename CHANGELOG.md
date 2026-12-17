@@ -2,6 +2,22 @@
 
 Todas as mudanças do painel. Segue o [versionamento semântico](https://semver.org/lang/pt-BR/): `MAIOR.MENOR.CORREÇÃO`.
 
+## [3.1.1] - 2026-12-17
+
+### Alterado
+- Toda opção do menu mostra o **tempo estimado** e pede confirmação (S/Y = sim) antes de começar; N volta ao menu sem fazer nada.
+- Opções que precisam de internet (DISM, atualizar drivers, Windows Update, Intune, Assistência Rápida e as escolhas de reparo online do Office e do winget) avisam, testam a conexão e perguntam antes de começar. Antes, o DISM começava direto.
+- As confirmações aceitam S ou Y.
+
+### Corrigido
+Revisão completa do painel:
+- **Limpar cache do Teams** podia seguir uma junção dentro do cache e apagar arquivos de outra pasta. Agora usa a mesma limpeza segura das outras opções, que também não mexe numa pasta que seja ela própria uma junção.
+- **Backup de dados repetido no mesmo dia** falhava nas impressoras (o arquivo anterior não era sobrescrito).
+- **Diagnóstico de lentidão:** o uso de processador por programa saía inflado e a leitura de "processador lento sob carga" podia vir desatualizada.
+- **Diagnóstico de Wi-Fi:** com o log de rede sem fio desligado, mostrava "nenhuma queda" em verde. Agora avisa que não conseguiu ler.
+- **Maiores pastas:** sem usuário identificado, mostrava um bloco "Perfil de" vazio.
+- Teste de internet usa a porta 80 (a 443 podia dar falso "sem internet").
+
 ## [3.1.0] - 2026-12-17
 
 ### Adicionado
