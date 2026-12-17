@@ -1053,22 +1053,27 @@ function Backup-Drivers {
     $base = $PastaTI
     $unidades = Listar-UnidadesExternas
     Aviso "Backup salvo em $env:SystemDrive é apagado se o Windows for formatado. Antes de formatar, salve num pendrive ou HD externo."
-    if ($unidades.Count) {
-        Write-Host ''
-        Write-Host '  0. Neste PC' ("($PastaTI)")
-        $i = 0
-        foreach ($u in $unidades) {
-            $i++
-            $tipo = if ($u.DriveType -eq 2) { 'removível' } else { 'disco' }
-            Write-Host ('  {0}. {1} {2}  ({3}, {4} livres)' -f $i, $u.DeviceID, $u.VolumeName, $tipo, (MB $u.FreeSpace))
-        }
-        $r = (Read-Host 'Onde salvar? (número)').Trim()
-        if ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $unidades.Count) {
-            $base = Join-Path ($unidades[[int]$r - 1].DeviceID + '\') 'PainelTI'
-        } elseif ($r -ne '0') { Aviso 'Opção inválida.'; return }
-    } elseif (-not (Confirmar "Nenhum pendrive/HD externo conectado. Salvar em $PastaTI mesmo assim?")) {
-        return
+    if (-not $unidades.Count) { Aviso 'Nenhum pendrive/HD externo conectado.' }
+    Write-Host ''
+    Write-Host '  0. Neste PC' ("($PastaTI)")
+    $i = 0
+    foreach ($u in $unidades) {
+        $i++
+        $tipo = if ($u.DriveType -eq 2) { 'removível' } else { 'disco' }
+        Write-Host ('  {0}. {1} {2}  ({3}, {4} livres)' -f $i, $u.DeviceID, $u.VolumeName, $tipo, (MB $u.FreeSpace))
     }
+    Write-Host '  P. Escolher outra pasta (abre a janela do Windows)'
+    $r = (Read-Host 'Onde salvar? (Enter cancela)').Trim()
+    if (-not $r) { return }
+    if ($r -match '^[pP]$') {
+        $base = Escolher-Pasta 'Escolha onde salvar o backup dos drivers (uma pasta Drivers_... será criada dentro dela)' $true
+        if (-not $base) { Aviso 'Nenhuma pasta escolhida.'; return }
+        if ($base.StartsWith($env:SystemDrive, [StringComparison]::OrdinalIgnoreCase)) {
+            Aviso "Pasta no $env:SystemDrive: será apagada se o Windows for formatado."
+        }
+    } elseif ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $unidades.Count) {
+        $base = Join-Path ($unidades[[int]$r - 1].DeviceID + '\') 'PainelTI'
+    } elseif ($r -ne '0') { Aviso 'Opção inválida.'; return }
 
     $destino = Join-Path $base ("Drivers_{0}_{1:yyyy-MM-dd}" -f $env:COMPUTERNAME, (Get-Date))
     New-Item -ItemType Directory -Path $destino -Force | Out-Null
@@ -1095,12 +1100,12 @@ function Procurar-BackupsDrivers {
 
 # Abre a janela "Procurar Pasta" do Windows. Devolve o caminho escolhido ou $null se cancelar.
 # A janela-dona fica "sempre no topo" para o diálogo não abrir escondido atrás do console.
-function Escolher-Pasta([string]$descricao) {
+function Escolher-Pasta([string]$descricao, [bool]$novaPasta = $false) {
     Add-Type -AssemblyName System.Windows.Forms
     $dono = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }
     $janela = New-Object System.Windows.Forms.FolderBrowserDialog
     $janela.Description = $descricao
-    $janela.ShowNewFolderButton = $false
+    $janela.ShowNewFolderButton = $novaPasta
     try {
         if ($janela.ShowDialog($dono) -eq [System.Windows.Forms.DialogResult]::OK) { return $janela.SelectedPath }
         return $null
