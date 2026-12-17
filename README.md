@@ -20,7 +20,7 @@ $SharePointEmpresa = 'suaempresa.sharepoint.com'
 - **Rede:** reset de rede, informações de rede, teste de conectividade (roteador, internet, Microsoft 365, Teams), limpar DNS.
 - **Impressão:** destravar a fila e listar impressoras.
 - **Diagnóstico:** informações do sistema, ficha completa do hardware (salva em `.txt`), processos que mais usam memória e eventos críticos dos últimos 7 dias (tela azul, desligamentos, erros de disco/hardware, programas travando; salvos em `.txt`).
-- **Drivers e atualizações:** dispositivos com erro, atualizar drivers, backup de drivers e Windows Update.
+- **Drivers e atualizações:** dispositivos com erro, atualizar drivers, backup de drivers (no PC ou em pendrive/HD externo), restaurar drivers do backup depois de formatar e Windows Update.
 - **Microsoft 365:** vínculo com Entra ID, sincronizar Intune e limpar cache do Teams.
 - **Segurança:** ligar/desligar Defender e Firewall.
 

@@ -1042,15 +1042,105 @@ function Atualizar-Drivers {
     Escrever-Log "Drivers: $i atualização(ões) instaladas (resultado $($fim.ResultCode))"
 }
 
+# Pendrives, HDs externos e outras partições (tudo menos o disco do Windows, que some na formatação).
+function Listar-UnidadesExternas {
+    @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2 OR DriveType=3' |
+        Where-Object { $_.DeviceID -ne $env:SystemDrive })
+}
+
 function Backup-Drivers {
     Titulo 'Backup dos drivers instalados'
-    $destino = Join-Path $PastaTI ("Drivers_{0}_{1:yyyy-MM-dd}" -f $env:COMPUTERNAME, (Get-Date))
+    $base = $PastaTI
+    $unidades = Listar-UnidadesExternas
+    Aviso "Backup salvo em $env:SystemDrive é apagado se o Windows for formatado. Antes de formatar, salve num pendrive ou HD externo."
+    if ($unidades.Count) {
+        Write-Host ''
+        Write-Host '  0. Neste PC' ("($PastaTI)")
+        $i = 0
+        foreach ($u in $unidades) {
+            $i++
+            $tipo = if ($u.DriveType -eq 2) { 'removível' } else { 'disco' }
+            Write-Host ('  {0}. {1} {2}  ({3}, {4} livres)' -f $i, $u.DeviceID, $u.VolumeName, $tipo, (MB $u.FreeSpace))
+        }
+        $r = (Read-Host 'Onde salvar? (número)').Trim()
+        if ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $unidades.Count) {
+            $base = Join-Path ($unidades[[int]$r - 1].DeviceID + '\') 'PainelTI'
+        } elseif ($r -ne '0') { Aviso 'Opção inválida.'; return }
+    } elseif (-not (Confirmar "Nenhum pendrive/HD externo conectado. Salvar em $PastaTI mesmo assim?")) {
+        return
+    }
+
+    $destino = Join-Path $base ("Drivers_{0}_{1:yyyy-MM-dd}" -f $env:COMPUTERNAME, (Get-Date))
     New-Item -ItemType Directory -Path $destino -Force | Out-Null
     Iniciar-Etapas 1
     Etapa 'Copiando os drivers (pode levar alguns minutos)...'
-    Export-WindowsDriver -Online -Destination $destino | Out-Null
-    Ok "Drivers salvos em $destino"
-    Escrever-Log "Backup de drivers em $destino"
+    try { Export-WindowsDriver -Online -Destination $destino -ErrorAction Stop | Out-Null }
+    catch { Erro "Falha no backup: $($_.Exception.Message)"; return }
+    $total = @(Get-ChildItem $destino -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue).Count
+    Ok "$total driver(s) salvos em $destino"
+    Write-Host 'Para colocar de volta depois de formatar: opção "Restaurar drivers de um backup".'
+    Escrever-Log "Backup de $total drivers em $destino"
+}
+
+# Pastas Drivers_* em C:\ProgramData\PainelTI e em X:\PainelTI (ou na raiz) de cada disco/pendrive.
+function Procurar-BackupsDrivers {
+    $raizes = @($PastaTI)
+    foreach ($d in Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2 OR DriveType=3') {
+        $raizes += (Join-Path ($d.DeviceID + '\') 'PainelTI'), ($d.DeviceID + '\')
+    }
+    $raizes | Where-Object { Test-Path $_ } | ForEach-Object {
+        Get-ChildItem $_ -Directory -Filter 'Drivers_*' -ErrorAction SilentlyContinue
+    } | Sort-Object FullName -Unique | Sort-Object LastWriteTime -Descending
+}
+
+function Restaurar-Drivers {
+    Titulo 'Restaurar drivers de um backup'
+    Iniciar-Etapas 1
+    Etapa 'Procurando backups nos discos e pendrives...'
+    $backups = @(Procurar-BackupsDrivers)
+    Limpar-Linha
+    if ($backups.Count) {
+        $i = 0
+        foreach ($b in $backups) { $i++; Write-Host ('  {0}. {1}  ({2:dd/MM/yyyy})' -f $i, $b.FullName, $b.LastWriteTime) }
+    } else {
+        Aviso 'Nenhum backup encontrado. Conecte o pendrive/HD do backup ou digite o caminho da pasta.'
+    }
+    $r = (Read-Host 'Número do backup ou caminho da pasta (Enter cancela)').Trim().Trim('"')
+    if (-not $r) { return }
+    if ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $backups.Count) { $origem = $backups[[int]$r - 1].FullName }
+    else { $origem = $r }
+    if (-not (Test-Path $origem -PathType Container)) { Erro "Pasta não encontrada: $origem"; return }
+
+    $infs = @(Get-ChildItem $origem -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue)
+    if (-not $infs.Count) { Erro "Nenhum driver (.inf) em $origem"; return }
+    if ((Split-Path $origem -Leaf) -match '^Drivers_(.+)_\d{4}-\d{2}-\d{2}$' -and $Matches[1] -ne $env:COMPUTERNAME) {
+        Aviso "Backup feito no PC $($Matches[1]). Só restaure se for o mesmo modelo de computador."
+    }
+    Write-Host "$($infs.Count) driver(s) em $origem"
+    Write-Host 'O Windows instala só os que servem para aparelhos deste PC; os demais ficam guardados para uso futuro.'
+    if (-not (Confirmar 'Instalar os drivers do backup?')) { return }
+
+    # Um pnputil por .inf: dá para mostrar o progresso e contar o resultado de cada driver.
+    # 0 = instalado; 3010 = instalado, precisa reiniciar; 259 = já em dia ou sem aparelho correspondente.
+    $instalados = 0; $semUso = 0; $falhas = @(); $reiniciar = $false; $n = 0
+    foreach ($inf in $infs) {
+        $n++
+        Barra-Progresso $n $infs.Count "Instalando $($inf.Name)..."
+        & pnputil.exe /add-driver $inf.FullName /install | Out-Null
+        switch ($LASTEXITCODE) {
+            0       { $instalados++ }
+            3010    { $instalados++; $reiniciar = $true }
+            259     { $semUso++ }
+            default { $falhas += "$($inf.Directory.Name) (código $LASTEXITCODE)" }
+        }
+    }
+    Limpar-Linha
+    Ok "$instalados driver(s) instalados/adicionados."
+    if ($semUso) { Write-Host "$semUso já estavam em dia ou não têm aparelho neste PC." }
+    if ($falhas.Count) { Aviso "$($falhas.Count) não instalados:"; $falhas | ForEach-Object { Write-Host "  - $_" } }
+    if ($reiniciar) { Aviso 'Reinicie o computador para concluir.' }
+    Write-Host 'Confira depois na opção "Dispositivos com erro".'
+    Escrever-Log "Restaurou drivers de $origem ($instalados instalados, $semUso sem uso, $($falhas.Count) falhas)"
 }
 
 function Atualizacoes-Windows {
@@ -1212,6 +1302,7 @@ $opcoes = [ordered]@{
     '29' = @('Programas que abrem com o Windows', ${function:Programas-Inicializacao})
     '30' = @('Eventos críticos recentes (tela azul, desligamentos...)', ${function:Eventos-Criticos})
     '31' = @('Sincronizar data e hora', ${function:Sincronizar-Horario})
+    '32' = @('Restaurar drivers de um backup (após formatar)', ${function:Restaurar-Drivers})
 }
 
 $grupos = [ordered]@{
@@ -1219,7 +1310,7 @@ $grupos = [ordered]@{
     'REDE E INTERNET'       = '7', '8', '9', '10', '11'
     'IMPRESSÃO'             = '12', '13'
     'DIAGNÓSTICO'           = '14', '15', '16', '30'
-    'DRIVERS E ATUALIZAÇÕES' = '17', '18', '19', '20'
+    'DRIVERS E ATUALIZAÇÕES' = '17', '18', '19', '32', '20'
     'MICROSOFT 365'         = '21', '22', '23'
     'SEGURANÇA'             = , '26'
     'TI'                    = , '24'
