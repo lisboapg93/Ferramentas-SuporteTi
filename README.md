@@ -20,16 +20,25 @@ $SharePointEmpresa = 'suaempresa.sharepoint.com'
 - **Rede:** reset de rede, informações de rede, teste de conectividade (roteador, internet, Microsoft 365, Teams), limpar DNS.
 - **Impressão:** destravar a fila e listar impressoras.
 - **Diagnóstico:** informações do sistema, ficha completa do hardware (salva em `.txt`), processos que mais usam memória e eventos críticos dos últimos 7 dias (tela azul, desligamentos, erros de disco/hardware, programas travando; salvos em `.txt`).
-- **Drivers e atualizações:** dispositivos com erro, drivers desconhecidos (identifica fabricante e tipo provável pelo ID de hardware e pesquisa na internet), atualizar drivers, backup e restauração de drivers (veja abaixo) e Windows Update.
+- **Drivers e atualizações:** dispositivos com erro, drivers desconhecidos, atualizar drivers, backup e restauração de drivers (veja abaixo) e Windows Update.
 - **Microsoft 365:** vínculo com Entra ID, sincronizar Intune e limpar cache do Teams.
 - **Segurança:** ligar/desligar Defender e Firewall.
 
-Log, fichas e backups ficam em `C:\ProgramData\PainelTI\`.
+Log, fichas, listas e backups ficam em `C:\ProgramData\PainelTI\`.
+
+## Drivers desconhecidos
+
+A opção 24 lista os aparelhos sem driver (os "Dispositivo desconhecido" do Gerenciador de Dispositivos) e, para cada um, mostra o **tipo provável** (Wi-Fi, vídeo, som, chipset, leitor biométrico...), o **fabricante provável**, o **ID de hardware** e o que fazer. A identificação funciona sem internet, útil logo após formatar, quando a rede pode estar sem driver.
+
+Depois da lista: o **número** do aparelho abre uma pesquisa do ID no navegador (só o ID vai na busca), **S** salva a lista em `.txt` e copia para a área de transferência, **W** procura drivers no Windows Update.
+
+Fabricante "código XXXX" é um fabricante que o painel não conhece: pesquise o ID para descobrir.
 
 ## Drivers: backup e restauração após formatar
 
 1. **Antes de formatar** (opção 26): escolha o pendrive/HD externo da lista ou **P** para escolher qualquer pasta na janela do Windows. O backup vai para uma pasta `Drivers_<PC>_<data>`.
 2. **Depois de formatar** (opção 27): copie o painel, conecte o pendrive/HD e escolha o backup na lista. Para pegar outra pasta, use **P** (janela do Windows) ou digite o caminho.
+3. **Conferir** (opção 24): veja se sobrou algum aparelho sem driver.
 
 A lista mostra os backups em `C:\ProgramData\PainelTI`, em `X:\PainelTI` e na raiz de cada disco, além dos salvos em outras pastas: estes ficam anotados em `X:\PainelTI\backups.txt` no próprio disco, sem a letra da unidade, e continuam aparecendo mesmo que o pendrive mude de letra. Pela opção **P** dá para escolher a pasta acima do backup (ex.: `E:\Backups`): o painel procura os `Drivers_*` até 3 níveis abaixo.
 
