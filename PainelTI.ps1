@@ -1083,19 +1083,46 @@ function Backup-Drivers {
     catch { Erro "Falha no backup: $($_.Exception.Message)"; return }
     $total = @(Get-ChildItem $destino -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue).Count
     Ok "$total driver(s) salvos em $destino"
+    Registrar-BackupDrivers $destino
     Write-Host 'Para colocar de volta depois de formatar: opção "Restaurar drivers de um backup".'
     Escrever-Log "Backup de $total drivers em $destino"
 }
 
-# Pastas Drivers_* em C:\ProgramData\PainelTI e em X:\PainelTI (ou na raiz) de cada disco/pendrive.
+# Índice de backups de cada disco: X:\PainelTI\backups.txt, com o caminho SEM a letra da unidade
+# (ex.: \Backups\Clientes\Drivers_PC_2026-12-17), porque a letra do pendrive pode mudar depois de formatar.
+function Registrar-BackupDrivers([string]$pasta) {
+    $raiz = [IO.Path]::GetPathRoot($pasta)
+    if ($raiz -notmatch '^[A-Za-z]:\\$') { return }   # pasta de rede: não dá para achar depois pela letra
+    $indice = Join-Path $raiz 'PainelTI\backups.txt'
+    $pai = (Split-Path $pasta).TrimEnd('\')
+    $jaProcurados = $PastaTI, (Split-Path $indice), $raiz.TrimEnd('\')
+    if ($jaProcurados -contains $pai) { return }        # a busca normal já olha nesses lugares
+    try {
+        New-Item -ItemType Directory -Path (Split-Path $indice) -Force | Out-Null
+        Add-Content -Path $indice -Value $pasta.Substring(2) -Encoding UTF8 -ErrorAction Stop
+    } catch { Aviso "Não foi possível registrar o backup em $indice; na restauração, use P para achar a pasta." }
+}
+
+# Backups em C:\ProgramData\PainelTI, em X:\PainelTI e na raiz de cada disco/pendrive,
+# mais as pastas listadas no índice (backups.txt) de cada disco.
 function Procurar-BackupsDrivers {
     $raizes = @($PastaTI)
+    $registrados = @()
     foreach ($d in Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2 OR DriveType=3') {
         $raizes += (Join-Path ($d.DeviceID + '\') 'PainelTI'), ($d.DeviceID + '\')
+        $indice = Join-Path ($d.DeviceID + '\') 'PainelTI\backups.txt'
+        if (Test-Path $indice) {
+            foreach ($linha in Get-Content $indice -Encoding UTF8 -ErrorAction SilentlyContinue) {
+                $caminho = $d.DeviceID + $linha.Trim()
+                if ($linha.Trim() -and (Test-Path $caminho -PathType Container)) { $registrados += Get-Item $caminho }
+            }
+        }
     }
-    $raizes | Where-Object { Test-Path $_ } | ForEach-Object {
+    $achados = $raizes | Where-Object { Test-Path $_ } | ForEach-Object {
         Get-ChildItem $_ -Directory -Filter 'Drivers_*' -ErrorAction SilentlyContinue
-    } | Sort-Object FullName -Unique | Sort-Object LastWriteTime -Descending
+    }
+    @($achados) + $registrados | Where-Object { $_ } |
+        Sort-Object FullName -Unique | Sort-Object LastWriteTime -Descending
 }
 
 # Abre a janela "Procurar Pasta" do Windows. Devolve o caminho escolhido ou $null se cancelar.
@@ -1128,11 +1155,31 @@ function Restaurar-Drivers {
     $r = (Read-Host 'Número do backup, P ou caminho da pasta (Enter cancela)').Trim().Trim('"')
     if (-not $r) { return }
     if ($r -match '^[pP]$') {
-        $origem = Escolher-Pasta 'Escolha a pasta do backup de drivers (ex.: Drivers_PC_2026-12-17)'
+        $origem = Escolher-Pasta 'Escolha a pasta do backup (Drivers_...) ou a pasta onde ele está guardado'
         if (-not $origem) { Aviso 'Nenhuma pasta escolhida.'; return }
     } elseif ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $backups.Count) { $origem = $backups[[int]$r - 1].FullName }
     else { $origem = $r }
     if (-not (Test-Path $origem -PathType Container)) { Erro "Pasta não encontrada: $origem"; return }
+
+    # Escolheu uma pasta "de cima" (ex.: E:\Backups)? Procura os backups Drivers_* até 3 níveis abaixo.
+    if ((Split-Path $origem -Leaf) -notlike 'Drivers_*') {
+        Iniciar-Etapas 1
+        Etapa "Procurando backups em $origem..."
+        $dentro = @(Get-ChildItem $origem -Directory -Filter 'Drivers_*' -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending)
+        Limpar-Linha
+        if ($dentro.Count -eq 1) {
+            $origem = $dentro[0].FullName
+            Ok "Backup encontrado: $origem"
+        } elseif ($dentro.Count -gt 1) {
+            $i = 0
+            foreach ($b in $dentro) { $i++; Write-Host ('  {0}. {1}  ({2:dd/MM/yyyy})' -f $i, $b.FullName, $b.LastWriteTime) }
+            $r = (Read-Host 'Número do backup (Enter cancela)').Trim()
+            if (-not ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $dentro.Count)) { return }
+            $origem = $dentro[[int]$r - 1].FullName
+        }
+        # Nenhuma Drivers_* dentro: usa a própria pasta (backup renomeado ou feito por outra ferramenta).
+    }
 
     $infs = @(Get-ChildItem $origem -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue)
     if (-not $infs.Count) { Erro "Nenhum driver (.inf) em $origem"; return }
