@@ -2,6 +2,12 @@
 
 Todas as mudanças do painel. Segue o [versionamento semântico](https://semver.org/lang/pt-BR/): `MAIOR.MENOR.CORREÇÃO`.
 
+## [3.1.2] - 2026-12-17
+
+### Corrigido
+- **O painel não abria** (a janela abria e fechava): erro de sintaxe em duas mensagens (`$LASTEXITCODE:` dentro de texto, que o PowerShell lê como nome de variável). Afetava desde a 3.0.0.
+- `Abrir Painel TI.bat`: se o painel não abrir, o erro fica na tela em vez de a janela fechar sozinha.
+
 ## [3.1.1] - 2026-12-17
 
 ### Alterado

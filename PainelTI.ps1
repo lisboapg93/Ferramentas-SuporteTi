@@ -21,7 +21,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 # Versão do painel (versionamento semântico, MAIOR.MENOR.CORREÇÃO): aparece no menu, no log e no check-up.
 #   CORREÇÃO (3.1.1): só correção de bug.  MENOR (3.2.0): opção nova ou melhoria.  MAIOR (4.0.0): mudança que quebra
 #   o uso anterior (ex.: formato de backup incompatível). Registre cada versão no CHANGELOG.md.
-$VersaoPainel = '3.1.1'
+$VersaoPainel = '3.1.2'
 
 # Ajuste aqui o endereço do SharePoint da sua empresa (usado no teste de conexão).
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
@@ -233,7 +233,7 @@ function Reparar-ArquivosWindows {
     Aviso 'Pode levar de 10 a 20 minutos. Não feche esta janela.'
     sfc /scannow
     Escrever-Log "SFC /scannow executado (código $LASTEXITCODE)"
-    if ($LASTEXITCODE -ne 0) { Aviso "O SFC terminou com código $LASTEXITCODE: leia a mensagem acima e, se não reparou, rode o DISM e depois o SFC de novo." }
+    if ($LASTEXITCODE -ne 0) { Aviso "O SFC terminou com código ${LASTEXITCODE}: leia a mensagem acima e, se não reparou, rode o DISM e depois o SFC de novo." }
 }
 
 function Reparar-ImagemWindows {
@@ -2518,7 +2518,7 @@ function Programas-Instalados {
         & $winget upgrade --all --silent --accept-package-agreements @comum | Out-Host
         # -1978335189 = nenhuma atualização disponível.
         if ($LASTEXITCODE -eq 0) { Ok 'Atualização concluída.' }
-        elseif ($LASTEXITCODE -eq -1978335189) { Ok 'Nenhum programa precisava de atualização.' } else { Aviso "O winget terminou com código $LASTEXITCODE: veja acima quais programas falharam." }
+        elseif ($LASTEXITCODE -eq -1978335189) { Ok 'Nenhum programa precisava de atualização.' } else { Aviso "O winget terminou com código ${LASTEXITCODE}: veja acima quais programas falharam." }
         Write-Host 'Programas instalados só para o usuário (ex.: alguns Zoom, Spotify) são atualizados pelo próprio usuário.'
         Escrever-Log "winget: atualizou programas (código $LASTEXITCODE)"
     }

@@ -1,4 +1,4 @@
-# Painel de Suporte TI — v3.1.1
+# Painel de Suporte TI — v3.1.2
 
 Menu em PowerShell com as rotinas de suporte mais comuns em PCs Windows 10/11. Tudo o que é feito fica registrado em log.
 
