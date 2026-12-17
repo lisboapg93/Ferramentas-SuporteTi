@@ -19,16 +19,27 @@ $SharePointEmpresa = 'suaempresa.sharepoint.com'
 - **Manutenção:** limpar temporários, Limpeza de Disco, SFC, DISM, chkdsk, saúde do disco, corrigir registro (com backup), criar ponto de restauração, reiniciar serviços travados (impressão, Windows Update com reset do cache, pesquisa), programas que abrem com o Windows (desativar/reativar) e sincronizar data e hora.
 - **Rede:** reset de rede, informações de rede, teste de conectividade (roteador, internet, Microsoft 365, Teams), limpar DNS.
 - **Impressão:** destravar a fila e listar impressoras.
-- **Diagnóstico:** informações do sistema, ficha completa do hardware (salva em `.txt`), processos que mais usam memória e eventos críticos dos últimos 7 dias (tela azul, desligamentos, erros de disco/hardware, programas travando; salvos em `.txt`).
+- **Diagnóstico:** informações do sistema, ficha completa do hardware (salva em `.txt`), processos que mais usam memória, eventos críticos dos últimos 7 dias (tela azul, desligamentos, erros de disco/hardware, programas travando; salvos em `.txt`) e diagnóstico de lentidão (veja abaixo).
 - **Drivers e atualizações:** dispositivos com erro, drivers desconhecidos, atualizar drivers, backup e restauração de drivers (veja abaixo) e Windows Update.
 - **Microsoft 365:** vínculo com Entra ID, sincronizar Intune e limpar cache do Teams.
 - **Segurança:** ligar/desligar Defender e Firewall.
 
 Log, fichas, listas e backups ficam em `C:\ProgramData\PainelTI\`.
 
+## Diagnóstico de lentidão
+
+A opção 23 mede o PC por cerca de 15 segundos e marca com **[!]** o que está fora do normal:
+
+- **Processador:** uso médio e os programas que mais consomem, com o que cada um costuma ser (antivírus verificando, Windows Update instalando, indexação, OneDrive, navegador...). Também avisa quando o processador está lento sob carga, sinal de aquecimento.
+- **Memória:** uso atual, maiores consumidores e se há menos de 8 GB instalados.
+- **Disco:** quanto tempo fica ocupado, se o Windows está em HD mecânico, saúde do disco e espaço livre no `C:`.
+- **Outros:** dias sem reiniciar, reinício pendente de atualização, quantidade de programas que abrem com o Windows, plano "Economia de energia", notebook na bateria e tamanho dos arquivos temporários.
+
+No fim lista as **possíveis causas** com o que fazer e pode salvar o resultado em `.txt`. Rode no momento em que o PC estiver lento: se a lentidão vai e volta, uma medição com o PC normal não mostra nada.
+
 ## Drivers desconhecidos
 
-A opção 24 lista os aparelhos sem driver (os "Dispositivo desconhecido" do Gerenciador de Dispositivos) e, para cada um, mostra o **tipo provável** (Wi-Fi, vídeo, som, chipset, leitor biométrico...), o **fabricante provável**, o **ID de hardware** e o que fazer. A identificação funciona sem internet, útil logo após formatar, quando a rede pode estar sem driver.
+A opção 25 lista os aparelhos sem driver (os "Dispositivo desconhecido" do Gerenciador de Dispositivos) e, para cada um, mostra o **tipo provável** (Wi-Fi, vídeo, som, chipset, leitor biométrico...), o **fabricante provável**, o **ID de hardware** e o que fazer. A identificação funciona sem internet, útil logo após formatar, quando a rede pode estar sem driver.
 
 Depois da lista: o **número** do aparelho abre uma pesquisa do ID no navegador (só o ID vai na busca), **S** salva a lista em `.txt` e copia para a área de transferência, **W** procura drivers no Windows Update.
 
@@ -36,9 +47,9 @@ Fabricante "código XXXX" é um fabricante que o painel não conhece: pesquise o
 
 ## Drivers: backup e restauração após formatar
 
-1. **Antes de formatar** (opção 26): escolha o pendrive/HD externo da lista ou **P** para escolher qualquer pasta na janela do Windows. O backup vai para uma pasta `Drivers_<PC>_<data>`.
-2. **Depois de formatar** (opção 27): copie o painel, conecte o pendrive/HD e escolha o backup na lista. Para pegar outra pasta, use **P** (janela do Windows) ou digite o caminho.
-3. **Conferir** (opção 24): veja se sobrou algum aparelho sem driver.
+1. **Antes de formatar** (opção 27): escolha o pendrive/HD externo da lista ou **P** para escolher qualquer pasta na janela do Windows. O backup vai para uma pasta `Drivers_<PC>_<data>`.
+2. **Depois de formatar** (opção 28): copie o painel, conecte o pendrive/HD e escolha o backup na lista. Para pegar outra pasta, use **P** (janela do Windows) ou digite o caminho.
+3. **Conferir** (opção 25): veja se sobrou algum aparelho sem driver.
 
 A lista mostra os backups em `C:\ProgramData\PainelTI`, em `X:\PainelTI` e na raiz de cada disco, além dos salvos em outras pastas: estes ficam anotados em `X:\PainelTI\backups.txt` no próprio disco, sem a letra da unidade, e continuam aparecendo mesmo que o pendrive mude de letra. Pela opção **P** dá para escolher a pasta acima do backup (ex.: `E:\Backups`): o painel procura os `Drivers_*` até 3 níveis abaixo.
 

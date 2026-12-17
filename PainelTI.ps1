@@ -901,6 +901,147 @@ function Especificacoes-Computador {
     Escrever-Log 'Consultou as especificações completas do computador'
 }
 
+# Processos que costumam pesar e o que significam (nome sem .exe, minúsculo).
+$ProcessosConhecidos = @{
+    'msmpeng' = 'antivírus (Defender) verificando o PC'; 'mpdefendercoreservice' = 'antivírus (Defender)'
+    'tiworker' = 'Windows Update instalando atualizações'; 'trustedinstaller' = 'Windows Update instalando atualizações'
+    'wuauclt' = 'Windows Update'; 'usoclient' = 'Windows Update'; 'searchindexer' = 'pesquisa do Windows indexando arquivos'
+    'searchprotocolhost' = 'pesquisa do Windows indexando arquivos'; 'onedrive' = 'OneDrive sincronizando arquivos'
+    'ms-teams' = 'Teams'; 'teams' = 'Teams'; 'msedge' = 'navegador Edge (muitas abas?)'; 'chrome' = 'navegador Chrome (muitas abas?)'
+    'firefox' = 'navegador Firefox (muitas abas?)'; 'outlook' = 'Outlook (caixa grande ou sincronizando)'
+    'compattelrunner' = 'telemetria do Windows (passa sozinho)'; 'sppsvc' = 'ativação do Windows'
+    'dwm' = 'desenho da tela (driver de vídeo?)'; 'system' = 'Windows/drivers (se alto por muito tempo: driver ou disco)'
+    'svchost' = 'serviços do Windows'; 'wmiprvse' = 'consultas WMI (programa de gerenciamento/antivírus)'
+}
+
+# Mede CPU, memória, disco e configurações que mais deixam o PC lento e aponta as causas prováveis.
+function Diagnostico-Lentidao {
+    Titulo 'Diagnóstico de lentidão'
+    Aviso 'Leva cerca de 15 segundos. Não abra programas durante a medição.'
+    $linhas = New-Object System.Collections.Generic.List[string]
+    $causas = New-Object System.Collections.Generic.List[string]
+    function Resultado([bool]$problema, [string]$texto, [string]$causa) {
+        $linhas.Add($(if ($problema) { "  [!]  $texto" } else { "  [OK] $texto" }))
+        if ($problema -and $causa -and -not $causas.Contains($causa)) { $causas.Add($causa) }
+    }
+    Iniciar-Etapas 8
+
+    # 1. Processador: média de 5 leituras + quanto cada processo usou nesse intervalo.
+    Etapa 'Medindo o processador (5 s)...'
+    $antes = @{}; Get-Process | ForEach-Object { if ($null -ne $_.CPU) { $antes[$_.Id] = $_.CPU } }
+    $relogio = [Diagnostics.Stopwatch]::StartNew()
+    $amostras = foreach ($i in 1..5) {
+        (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
+        Start-Sleep -Seconds 1
+    }
+    $segundos = [math]::Max(1, $relogio.Elapsed.TotalSeconds)
+    $nucleos = [Environment]::ProcessorCount
+    $cpu = [math]::Round(($amostras | Measure-Object -Average).Average)
+    $topCpu = @(Get-Process | Where-Object { $antes.ContainsKey($_.Id) -and $null -ne $_.CPU } | ForEach-Object {
+            [pscustomobject]@{ Nome = $_.ProcessName; Uso = ($_.CPU - $antes[$_.Id]) / $segundos / $nucleos * 100 }
+        } | Group-Object Nome | ForEach-Object {
+            [pscustomobject]@{ Nome = $_.Name; Uso = [math]::Round(($_.Group | Measure-Object Uso -Sum).Sum) }
+        } | Where-Object { $_.Nome -ne 'Idle' } | Sort-Object Uso -Descending | Select-Object -First 5)
+    Resultado ($cpu -ge 80) "Processador em uso: $cpu% (média de 5 s, $nucleos núcleos)" 'Processador sobrecarregado: veja abaixo quais programas mais usam.'
+    foreach ($p in $topCpu | Where-Object { $_.Uso -ge 1 }) {
+        $o = $ProcessosConhecidos[$p.Nome.ToLower()]
+        $linhas.Add(('         {0,3}%  {1}{2}' -f $p.Uso, $p.Nome, $(if ($o) { "  ($o)" } else { '' })))
+        if ($p.Uso -ge 25) { $causas.Add("$($p.Nome) usando $($p.Uso)% do processador$(if ($o) { " - $o" })." ) }
+    }
+
+    # 2. Velocidade do processador: abaixo do normal com uso alto = calor ou limite de energia.
+    Etapa 'Conferindo a velocidade do processador...'
+    try {
+        $perf = (Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -ErrorAction Stop).PercentProcessorPerformance
+        if ($null -ne $perf) {
+            Resultado ($cpu -ge 50 -and $perf -lt 60) "Velocidade do processador: $perf% da normal" 'Processador lento sob carga: provável aquecimento (limpar ventoinha/trocar pasta térmica) ou limite de energia.'
+        }
+    } catch {}
+
+    # 3. Memória.
+    Etapa 'Medindo a memória...'
+    $os = Get-CimInstance Win32_OperatingSystem
+    $totalGB = $os.TotalVisibleMemorySize / 1MB
+    $usoMem = [math]::Round(100 * (1 - $os.FreePhysicalMemory / $os.TotalVisibleMemorySize))
+    $topMem = (Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 3 | ForEach-Object { "$($_.ProcessName) ($(MB $_.WorkingSet64))" }) -join ', '
+    Resultado ($usoMem -ge 85) ("Memória em uso: {0}% de {1:N1} GB  (maiores: {2})" -f $usoMem, $totalGB, $topMem) 'Memória quase cheia: feche programas/abas; se for sempre assim, aumente a memória RAM.'
+    Resultado ($totalGB -lt 7.5) ("Memória instalada: {0:N1} GB" -f $totalGB) 'Pouca memória RAM (menos de 8 GB) para Windows, navegador e Teams: considere aumentar.'
+
+    # 4. Disco: ocupação, tipo (HD/SSD), saúde e espaço livre.
+    Etapa 'Medindo o disco (3 s)...'
+    $ocupado = foreach ($i in 1..3) {
+        100 - (Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'").PercentIdleTime
+        Start-Sleep -Seconds 1
+    }
+    $ocupado = [math]::Max(0, [math]::Round(($ocupado | Measure-Object -Average).Average))
+    Resultado ($ocupado -ge 80) "Disco ocupado: $ocupado% do tempo" 'Disco trabalhando no limite: comum em HD mecânico, Windows Update ou antivírus verificando.'
+    try {
+        $letra = $env:SystemDrive.TrimEnd(':')
+        $num = (Get-Partition -DriveLetter $letra -ErrorAction Stop).DiskNumber
+        $fisico = Get-PhysicalDisk | Where-Object { $_.DeviceId -eq "$num" }
+        if ($fisico) {
+            $tipo = switch ("$($fisico.MediaType)") { 'HDD' { 'HD mecânico' } 'SSD' { 'SSD' } default { 'não informado' } }
+            Resultado ("$($fisico.MediaType)" -eq 'HDD') "Disco do Windows: $tipo ($($fisico.FriendlyName))" 'Windows num HD mecânico: trocar por SSD é o que mais acelera o PC.'
+            Resultado ("$($fisico.HealthStatus)" -notin 'Healthy', '') "Saúde do disco: $($fisico.HealthStatus)" 'Disco com problema de saúde: faça backup e veja "Saúde do disco (HD/SSD)".'
+        }
+        $vol = Get-Volume -DriveLetter $letra
+        $livrePct = [math]::Round(100 * $vol.SizeRemaining / $vol.Size)
+        Resultado ($livrePct -lt 10 -or $vol.SizeRemaining -lt 15GB) ("Espaço livre no {0}: {1:N1} GB ({2}%)" -f $env:SystemDrive, ($vol.SizeRemaining / 1GB), $livrePct) "Pouco espaço no $($env:SystemDrive): use as limpezas de arquivos temporários e de disco."
+    } catch {}
+
+    # 5. Tempo ligado e reinício pendente.
+    Etapa 'Conferindo reinicializações...'
+    $dias = [math]::Floor(((Get-Date) - $os.LastBootUpTime).TotalDays)
+    Resultado ($dias -ge 7) "Ligado há $dias dia(s) sem reiniciar" 'PC sem reiniciar há dias: reinicie (desligar com a "Inicialização rápida" ativa não zera a memória).'
+    $pendente = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
+        (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+    Resultado $pendente "Reinicialização pendente de atualizações: $(if ($pendente) { 'sim' } else { 'não' })" 'Atualização esperando reinício: reinicie o PC.'
+
+    # 6. Programas que abrem com o Windows.
+    Etapa 'Contando os programas de inicialização...'
+    $ativos = @(Listar-Inicializacao (Obter-UsuarioLogado) | Where-Object { Item-Ativo $_ }).Count
+    Resultado ($ativos -ge 10) "Programas que abrem com o Windows: $ativos" 'Muitos programas abrindo com o Windows: desative os desnecessários em "Programas que abrem com o Windows".'
+
+    # 7. Energia: plano "Economia de energia" ou notebook na bateria.
+    Etapa 'Conferindo a energia...'
+    $economia = "$(powercfg /getactivescheme)" -match 'a1841308-3541-4fab-bc81-f71556f20b4a'
+    Resultado $economia "Plano de energia: $(if ($economia) { 'Economia de energia' } else { 'normal' })" 'Plano de energia em "Economia": mude para "Equilibrado" ou "Alto desempenho" (powercfg.cpl).'
+    $bateria = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($bateria) {
+        $naBateria = $bateria.BatteryStatus -eq 1
+        Resultado $naBateria "Notebook: $(if ($naBateria) { 'na bateria' } else { 'na tomada' }) ($($bateria.EstimatedChargeRemaining)%)" 'Notebook na bateria: o Windows reduz o desempenho; teste ligado na tomada.'
+    }
+
+    # 8. Arquivos temporários.
+    Etapa 'Medindo os arquivos temporários...'
+    $usuario = Obter-UsuarioLogado
+    $temp = Tamanho-Pasta (Join-Path $env:SystemRoot 'Temp')
+    if ($usuario -and $usuario.Perfil) { $temp += Tamanho-Pasta (Join-Path $usuario.Perfil 'AppData\Local\Temp') }
+    Resultado ($temp -ge 2GB) "Arquivos temporários: $(MB $temp)" 'Muitos arquivos temporários: use "Limpeza de arquivos temporários".'
+
+    Limpar-Linha
+    Write-Host ''
+    foreach ($l in $linhas) { Write-Host $l -ForegroundColor $(if ($l -like '  `[!`]*') { 'Yellow' } elseif ($l -like '  `[OK`]*') { 'Green' } else { 'Gray' }) }
+    Write-Host ''
+    if ($causas.Count) {
+        Write-Host 'POSSÍVEIS CAUSAS DA LENTIDÃO' -ForegroundColor Cyan
+        $n = 0; foreach ($c in $causas) { $n++; Write-Host " $n. $c" }
+    } else {
+        Ok 'Nada fora do normal agora. Se a lentidão vai e volta, rode de novo no momento em que estiver lento.'
+    }
+    Escrever-Log "Diagnóstico de lentidão: CPU $cpu%, memória $usoMem%, disco $ocupado%, $($causas.Count) causa(s)"
+
+    Write-Host ''
+    if (Confirmar 'Salvar o resultado em arquivo .txt?') {
+        $arquivo = Join-Path $PastaTI ('Lentidao_{0}_{1:yyyy-MM-dd_HHmm}.txt' -f $env:COMPUTERNAME, (Get-Date))
+        $texto = @('DIAGNÓSTICO DE LENTIDÃO', ('PC {0} - {1:dd/MM/yyyy HH:mm}' -f $env:COMPUTERNAME, (Get-Date)), '') + $linhas +
+            @('', 'POSSÍVEIS CAUSAS') + $(if ($causas.Count) { $causas | ForEach-Object { " - $_" } } else { ' - nada fora do normal' })
+        $texto | Set-Content -Path $arquivo -Encoding UTF8
+        $texto -join "`r`n" | Set-Clipboard -ErrorAction SilentlyContinue
+        Ok "Resultado salvo em $arquivo (e copiado para a área de transferência)."
+    }
+}
+
 function Monitor-Recursos {
     Titulo 'Processos que mais usam memória'
     Iniciar-Etapas 2
@@ -1508,7 +1649,8 @@ $grupos = [ordered]@{
         @('Informações do sistema', ${function:Info-Sistema}),
         @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador}),
         @('Monitor de recursos e processos', ${function:Monitor-Recursos}),
-        @('Eventos críticos recentes (tela azul, desligamentos...)', ${function:Eventos-Criticos})
+        @('Eventos críticos recentes (tela azul, desligamentos...)', ${function:Eventos-Criticos}),
+        @('Diagnóstico de lentidão (por que o PC está lento?)', ${function:Diagnostico-Lentidao})
     )
     'DRIVERS E ATUALIZAÇÕES' = @(
         @('Dispositivos com erro', ${function:Dispositivos-ComErro}),
