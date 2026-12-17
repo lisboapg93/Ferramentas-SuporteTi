@@ -16,6 +16,20 @@ Antes de distribuir, troque o SharePoint no início do `PainelTI.ps1` (usado no 
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
 ```
 
+## Problema → o que usar
+
+| Problema | Use, nesta ordem |
+|---|---|
+| PC lento | Diagnóstico de lentidão → Programas que abrem com o Windows → Limpeza de temporários |
+| Sem internet | Testes de conectividade → Limpar cache de DNS → Reset de rede |
+| Impressora não imprime | Limpar fila de impressão → Listar impressoras |
+| Windows com erros ou travando | Eventos críticos → SFC → DISM → SFC de novo |
+| Tela azul ou desliga sozinho | Eventos críticos → Saúde do disco → Dispositivos com erro |
+| Aparelho sem funcionar após formatar | Drivers desconhecidos → Atualizar drivers |
+| Teams ou Outlook com problema | Limpar cache do Teams → Vínculo com a Microsoft |
+| Abrir chamado ou não sabe a causa | Check-up completo (anexe o `.txt` ao chamado) |
+| Vai formatar ou trocar de PC | Veja [Formatar ou trocar de PC](#formatar-ou-trocar-de-pc) |
+
 ## Opções
 
 | Grupo | O que faz |
@@ -37,6 +51,21 @@ Tarefas longas mostram uma barra com o tempo restante aproximado: `[████
 - **Check-up completo:** roda todos os diagnósticos sem alterar nada e gera um `.txt` para anexar ao chamado (1 a 2 min).
 - **Drivers desconhecidos:** identifica, sem internet, o tipo e o fabricante prováveis de cada aparelho sem driver e pesquisa o ID no navegador.
 - **BitLocker:** mostra se o disco está criptografado e se a chave de recuperação está no Entra ID. Permite ver a chave, enviá-la ao Entra ID e suspender a proteção para atualizar a BIOS.
+
+Exemplo do diagnóstico de lentidão:
+
+```
+  [!]  Processador em uso: 92% (média de 5 s, 4 núcleos)
+          61%  MsMpEng  (antivírus (Defender) verificando o PC)
+  [!]  Disco do Windows: HD mecânico
+  [OK] Memória em uso: 64% de 7,9 GB
+
+POSSÍVEIS CAUSAS DA LENTIDÃO
+ 1. MsMpEng usando 61% do processador - antivírus (Defender) verificando o PC.
+ 2. Windows num HD mecânico: trocar por SSD é o que mais acelera o PC.
+```
+
+`[!]` = fora do normal; `[OK]` = tudo certo.
 
 ## Formatar ou trocar de PC
 
@@ -61,6 +90,21 @@ Na restauração, os backups do pendrive aparecem numa lista, mesmo que o pendri
 - **Reset de rede** só vale depois de reiniciar, e o acesso remoto cai no reinício.
 - **Corrigir registro** só remove o que aponta, com certeza, para arquivo inexistente. Antes, faz ponto de restauração e backup `.reg`.
 - **SFC, DISM e atualização de drivers** podem levar vários minutos: não feche a janela.
+
+## Glossário
+
+| Termo | O que é |
+|---|---|
+| SFC | Verifica e repara arquivos do Windows corrompidos. |
+| DISM | Repara a "imagem" do Windows, de onde o SFC tira as cópias boas. Use quando o SFC não resolver. |
+| chkdsk | Verifica erros no sistema de arquivos do disco. |
+| Winsock / TCP/IP | Configurações de rede do Windows que o reset de rede volta ao padrão. |
+| Spooler | Serviço que gerencia a fila de impressão. |
+| Driver | Programa que faz o Windows conversar com um aparelho (vídeo, Wi-Fi, som...). |
+| Entra ID | Antigo Azure AD: as contas e os PCs da empresa no Microsoft 365. |
+| Intune | Gerenciamento dos PCs da empresa pela Microsoft (políticas e programas). |
+| BitLocker | Criptografia do disco. Sem a chave de recuperação, os dados ficam inacessíveis. |
+| OneDrive | Armazenamento em nuvem da Microsoft; pastas nele já têm cópia online. |
 
 ## Para quem mantém
 
