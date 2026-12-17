@@ -2,6 +2,18 @@
 
 Todas as mudanças do painel. Segue o [versionamento semântico](https://semver.org/lang/pt-BR/): `MAIOR.MENOR.CORREÇÃO`.
 
+## [3.3.0] - 2026-12-17
+
+### Adicionado
+- **Análise de tela azul** (Diagnóstico): lista as telas azuis dos últimos 90 dias lendo os relatórios `.dmp` e o histórico do Windows, explica a causa provável de cada código e, com o depurador da Microsoft (WinDbg, instalado pelo painel se faltar), aponta o driver culpado com fabricante e versão. Copia os relatórios para um `.zip` e liga a gravação de relatórios quando está desligada.
+- **Perfis de usuário** (novo grupo Usuários e perfis): detecta perfil temporário/corrompido, corrige o perfil temporário pelo registro (com backup `.reg`), recria perfil corrompido renomeando a pasta antiga, copia os dados do perfil antigo para o novo e apaga perfis sem uso há mais de 90 dias.
+- **Contas locais e administradores:** ativar/desativar, redefinir senha, desbloquear, pôr ou tirar do grupo Administradores, com proteção contra tirar o próprio admin ou o último.
+- **Inventário de vários PCs da rede** (TI): coleta remota, sem alterar nada, com relatório `.html` e `.csv`. Lista de PCs digitada, de arquivo ou do Active Directory.
+- Check-up completo agora inclui telas azuis e perfis.
+
+### Corrigido
+- `winget` e WinDbg: com mais de uma versão instalada, o painel escolhia a mais antiga (versão comparada como texto).
+
 ## [3.2.0] - 2026-12-17
 
 ### Adicionado

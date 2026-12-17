@@ -9,7 +9,7 @@ rem  Textos sem acento de proposito: a tela de recuperacao nao mostra acentos.
 rem  Mantenha VERSAO igual a $VersaoPainel do PainelTI.ps1.
 rem ======================================================================
 setlocal EnableExtensions EnableDelayedExpansion
-set "VERSAO=3.2.0"
+set "VERSAO=3.3.0"
 title Recuperacao do Windows - Painel TI %VERSAO%
 set "AQUI=%~dp0"
 set "LOG=%AQUI%recuperacao.log"

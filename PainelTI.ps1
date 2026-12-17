@@ -22,7 +22,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 #   CORREÇÃO (3.1.1): só correção de bug.  MENOR (3.2.0): opção nova ou melhoria.  MAIOR (4.0.0): mudança que quebra
 #   o uso anterior (ex.: formato de backup incompatível). Registre cada versão no CHANGELOG.md.
 #   Mantenha a VERSAO do "Recuperar Windows.cmd" igual a esta.
-$VersaoPainel = '3.2.0'
+$VersaoPainel = '3.3.0'
 
 # Ajuste aqui o endereço do SharePoint da sua empresa (usado no teste de conexão).
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
@@ -2516,17 +2516,7 @@ function Programas-Instalados {
     if (-not (Testar-Internet)) { return }
     # O winget é um app por usuário; o admin não consegue listar a pasta WindowsApps, então o caminho
     # vem do pacote instalado (Get-AppxPackage -AllUsers).
-    $winget = $null
-    $candidatos = @()
-    try {
-        $pacotes = Get-AppxPackage -AllUsers -Name Microsoft.DesktopAppInstaller -ErrorAction Stop | Sort-Object Version -Descending
-        $candidatos += @($pacotes | Where-Object InstallLocation | ForEach-Object { Join-Path $_.InstallLocation 'winget.exe' })
-    } catch {}
-    $candidatos += @(Get-Command winget.exe -ErrorAction SilentlyContinue | ForEach-Object Source)
-    # Confirma rodando: o Test-Path pode falhar na pasta protegida WindowsApps mesmo com o winget lá.
-    foreach ($c in $candidatos) {
-        try { $null = & $c --version 2>$null; if ($LASTEXITCODE -eq 0) { $winget = $c; break } } catch {}
-    }
+    $winget = Obter-Winget
     if (-not $winget) { Erro 'winget não encontrado. Instale/atualize o "Instalador de Aplicativo" pela Microsoft Store.'; return }
     $comum = '--accept-source-agreements', '--disable-interactivity'
     if ($op -eq '2') {
@@ -2653,6 +2643,825 @@ function Ferramenta-Emergencia {
     Write-Host 'Guarde também uma cópia no pendrive da TI (pasta completa do painel): se o disco estiver'
     Write-Host 'danificado ou com BitLocker sem a chave, a cópia do PC fica inacessível.'
     Escrever-Log 'Consultou a ferramenta de emergência'
+}
+
+# ---------- Tela azul ----------
+
+# Códigos de tela azul mais comuns: nome técnico e causa provável (em ordem de frequência).
+$CodigosTelaAzul = @{
+    '0x0000000A' = @('IRQL_NOT_LESS_OR_EQUAL', 'Driver com defeito ou memória RAM com problema.')
+    '0x00000019' = @('BAD_POOL_HEADER', 'Driver ou antivírus de terceiros.')
+    '0x0000001A' = @('MEMORY_MANAGEMENT', 'Memória RAM com defeito (teste a memória) ou driver.')
+    '0x0000001E' = @('KMODE_EXCEPTION_NOT_HANDLED', 'Driver com defeito.')
+    '0x00000024' = @('NTFS_FILE_SYSTEM', 'Disco com erro: rode o chkdsk e veja a saúde do disco.')
+    '0x0000003B' = @('SYSTEM_SERVICE_EXCEPTION', 'Driver (vídeo, antivírus ou VPN) ou arquivo do Windows corrompido.')
+    '0x00000050' = @('PAGE_FAULT_IN_NONPAGED_AREA', 'Memória RAM, driver ou antivírus de terceiros.')
+    '0x0000007A' = @('KERNEL_DATA_INPAGE_ERROR', 'Disco ou cabo do disco com problema.')
+    '0x0000007B' = @('INACCESSIBLE_BOOT_DEVICE', 'Windows não acha o disco: modo do disco na BIOS (AHCI/RAID/VMD) ou driver de armazenamento.')
+    '0x0000007E' = @('SYSTEM_THREAD_EXCEPTION_NOT_HANDLED', 'Driver com defeito (muito comum com vídeo).')
+    '0x0000008E' = @('KERNEL_MODE_EXCEPTION_NOT_HANDLED', 'Driver com defeito ou memória RAM.')
+    '0x0000009C' = @('MACHINE_CHECK_EXCEPTION', 'Hardware: processador, memória, temperatura ou fonte.')
+    '0x0000009F' = @('DRIVER_POWER_STATE_FAILURE', 'Driver que falha ao suspender/hibernar (rede, Wi-Fi, vídeo, USB, dock).')
+    '0x000000A0' = @('INTERNAL_POWER_ERROR', 'Gerenciamento de energia: BIOS ou driver de chipset desatualizado.')
+    '0x000000BE' = @('ATTEMPTED_WRITE_TO_READONLY_MEMORY', 'Driver com defeito.')
+    '0x000000C2' = @('BAD_POOL_CALLER', 'Driver ou antivírus de terceiros.')
+    '0x000000C4' = @('DRIVER_VERIFIER_DETECTED_VIOLATION', 'O Verificador de Drivers está ligado e pegou um driver com defeito.')
+    '0x000000C5' = @('DRIVER_CORRUPTED_EXPOOL', 'Driver com defeito.')
+    '0x000000D1' = @('DRIVER_IRQL_NOT_LESS_OR_EQUAL', 'Driver com defeito (muito comum: rede/Wi-Fi, VPN, antivírus).')
+    '0x000000E2' = @('MANUALLY_INITIATED_CRASH', 'Tela azul provocada de propósito (teclado ou ferramenta).')
+    '0x000000EF' = @('CRITICAL_PROCESS_DIED', 'Arquivos do Windows ou disco: rode SFC, DISM e chkdsk.')
+    '0x000000F4' = @('CRITICAL_OBJECT_TERMINATION', 'Disco ou cabo com problema.')
+    '0x000000FC' = @('ATTEMPTED_EXECUTE_OF_NOEXECUTE_MEMORY', 'Driver com defeito.')
+    '0x00000101' = @('CLOCK_WATCHDOG_TIMEOUT', 'Processador ou BIOS: atualize a BIOS e desfaça overclock.')
+    '0x00000109' = @('CRITICAL_STRUCTURE_CORRUPTION', 'Memória RAM ou driver.')
+    '0x00000116' = @('VIDEO_TDR_FAILURE', 'Placa ou driver de vídeo.')
+    '0x00000117' = @('VIDEO_TDR_TIMEOUT_DETECTED', 'Placa ou driver de vídeo.')
+    '0x00000119' = @('VIDEO_SCHEDULER_INTERNAL_ERROR', 'Driver de vídeo.')
+    '0x00000124' = @('WHEA_UNCORRECTABLE_ERROR', 'Hardware: processador, memória, temperatura, fonte ou BIOS.')
+    '0x00000133' = @('DPC_WATCHDOG_VIOLATION', 'Driver de armazenamento ou firmware do SSD desatualizado.')
+    '0x00000139' = @('KERNEL_SECURITY_CHECK_FAILURE', 'Driver com defeito ou memória RAM.')
+    '0x0000013A' = @('KERNEL_MODE_HEAP_CORRUPTION', 'Driver com defeito.')
+    '0x00000154' = @('UNEXPECTED_STORE_EXCEPTION', 'Disco/SSD com problema ou antivírus de terceiros.')
+    '0x000001CA' = @('SYNTHETIC_WATCHDOG_TIMEOUT', 'Sistema travado: driver ou hardware.')
+}
+
+# Lê o código e os parâmetros da tela azul no cabeçalho do arquivo .dmp (sem depurador).
+function Ler-Dump([string]$arquivo) {
+    try {
+        $fs = [IO.File]::Open($arquivo, 'Open', 'Read', 'ReadWrite')
+        try { $buf = New-Object byte[] 0x60; $lidos = $fs.Read($buf, 0, $buf.Length) } finally { $fs.Close() }
+        if ($lidos -lt 0x60) { return $null }
+        $assinatura = [Text.Encoding]::ASCII.GetString($buf, 0, 8)
+        if ($assinatura -eq 'PAGEDU64') {
+            $codigo = [BitConverter]::ToUInt32($buf, 0x38)
+            $params = 0..3 | ForEach-Object { '0x{0:X}' -f [BitConverter]::ToUInt64($buf, 0x40 + 8 * $_) }
+        } elseif ($assinatura -eq 'PAGEDUMP') {
+            $codigo = [BitConverter]::ToUInt32($buf, 0x28)
+            $params = 0..3 | ForEach-Object { '0x{0:X}' -f [BitConverter]::ToUInt32($buf, 0x2C + 4 * $_) }
+        } else { return $null }
+        return [pscustomobject]@{ Codigo = Nome-CodigoTelaAzul $codigo; Parametros = ($params -join ', ') }
+    } catch { return $null }
+}
+
+# 0x1000007E e similares são o mesmo erro que 0x7E: tira o bit 0x10000000.
+function Nome-CodigoTelaAzul($codigo) {
+    $n = [uint32]$codigo
+    if ($n -band 0x10000000) { $n = $n -bxor 0x10000000 }
+    return ('0x{0:X8}' -f $n)
+}
+
+function Descrever-CodigoTelaAzul([string]$codigo) {
+    $info = $CodigosTelaAzul[$codigo]
+    if ($info) { return [pscustomobject]@{ Nome = $info[0]; Causa = $info[1] } }
+    return [pscustomobject]@{ Nome = 'código pouco comum'; Causa = "Pesquise o código $codigo junto com o modelo do PC." }
+}
+
+# Depurador da Microsoft (kd.exe): vem no WinDbg (winget install Microsoft.WinDbg) ou no SDK do Windows.
+function Obter-Depurador {
+    $arq = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+    $candidatos = @()
+    try {
+        $pacote = Get-AppxPackage -AllUsers -Name Microsoft.WinDbg -ErrorAction Stop | Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1
+        if ($pacote -and $pacote.InstallLocation) { $candidatos += Join-Path $pacote.InstallLocation "$arq\kd.exe" }
+    } catch {}
+    $kits = if ($arq -eq 'arm64') { 'arm64' } else { 'x64' }
+    $candidatos += "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\$kits\kd.exe", "$env:ProgramFiles\Windows Kits\10\Debuggers\$kits\kd.exe"
+    foreach ($c in $candidatos) { if ($c -and (Test-Path -LiteralPath $c)) { return $c } }
+    return $null
+}
+
+# winget instalado para todo o PC (o admin não lista a pasta WindowsApps: confirma rodando --version).
+function Obter-Winget {
+    $candidatos = @()
+    try {
+        $pacotes = Get-AppxPackage -AllUsers -Name Microsoft.DesktopAppInstaller -ErrorAction Stop | Sort-Object { [version]$_.Version } -Descending
+        $candidatos += @($pacotes | Where-Object InstallLocation | ForEach-Object { Join-Path $_.InstallLocation 'winget.exe' })
+    } catch {}
+    $candidatos += @(Get-Command winget.exe -ErrorAction SilentlyContinue | ForEach-Object Source)
+    foreach ($c in $candidatos) {
+        try { $null = & $c --version 2>$null; if ($LASTEXITCODE -eq 0) { return $c } } catch {}
+    }
+    return $null
+}
+
+# Analisa um .dmp com o kd.exe (!analyze -v). Devolve o texto completo e o driver culpado.
+function Analisar-ComDepurador([string]$kd, [string]$dump) {
+    $simbolos = Join-Path $PastaTI 'Simbolos'
+    $saida = (& $kd -z $dump -y "srv*$simbolos*https://msdl.microsoft.com/download/symbols" -c '!analyze -v; q' 2>&1 | Out-String)
+    $campos = @{}
+    foreach ($m in [regex]::Matches($saida, '(?m)^\s*(MODULE_NAME|IMAGE_NAME|PROCESS_NAME|BUGCHECK_CODE|FAILURE_BUCKET_ID)\s*:\s*(\S.*?)\s*$')) {
+        if (-not $campos.ContainsKey($m.Groups[1].Value)) { $campos[$m.Groups[1].Value] = $m.Groups[2].Value }
+    }
+    return [pscustomobject]@{ Texto = $saida; Campos = $campos }
+}
+
+# Quem fez um driver (.sys) e qual a versão, para saber o que atualizar.
+function Descrever-Driver([string]$imagem) {
+    $nome = [IO.Path]::GetFileName($imagem)
+    $caminho = Join-Path $env:SystemRoot "System32\drivers\$nome"
+    if (-not (Test-Path -LiteralPath $caminho)) {
+        $d = Get-CimInstance Win32_SystemDriver -ErrorAction SilentlyContinue | Where-Object { $_.PathName -like "*\$nome" } | Select-Object -First 1
+        if ($d) { $caminho = $d.PathName -replace '^\\\?\?\\', '' -replace '^\\SystemRoot', $env:SystemRoot }
+    }
+    if (-not (Test-Path -LiteralPath $caminho)) { return "$nome (arquivo não encontrado neste PC)" }
+    $v = (Get-Item -LiteralPath $caminho).VersionInfo
+    return ('{0} - {1} {2}, versão {3}' -f $nome, $v.CompanyName, $v.FileDescription, $v.FileVersion)
+}
+
+function Analise-TelaAzul {
+    Titulo 'Análise de tela azul'
+    Iniciar-Etapas 3
+    Etapa 'Conferindo a gravação de relatórios de tela azul...'
+    $controle = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' -ErrorAction SilentlyContinue
+    $gravaDump = $controle -and $controle.CrashDumpEnabled -ne 0
+    Etapa 'Procurando os relatórios (.dmp)...'
+    $pastaMini = if ($controle.MinidumpDir) { [Environment]::ExpandEnvironmentVariables($controle.MinidumpDir) } else { Join-Path $env:SystemRoot 'Minidump' }
+    $dumps = @(Get-ChildItem -LiteralPath $pastaMini -Filter *.dmp -File -ErrorAction SilentlyContinue)
+    $memoria = Join-Path $env:SystemRoot 'MEMORY.DMP'
+    if (Test-Path -LiteralPath $memoria) { $dumps += Get-Item -LiteralPath $memoria }
+    $dumps = @($dumps | Sort-Object LastWriteTime -Descending)
+    Etapa 'Lendo o histórico de telas azuis (90 dias)...'
+    $eventos = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = (Get-Date).AddDays(-90) } -MaxEvents 100 -ErrorAction SilentlyContinue)
+    Limpar-Linha
+
+    if (-not $gravaDump) { Aviso 'O Windows está configurado para NÃO gravar relatório de tela azul: a causa não fica registrada.' }
+    $ocorrencias = New-Object System.Collections.Generic.List[object]
+    foreach ($d in $dumps) {
+        $info = Ler-Dump $d.FullName
+        $codigo = if ($info) { $info.Codigo } else { '?' }
+        $ocorrencias.Add([pscustomobject]@{ Data = $d.LastWriteTime; Codigo = $codigo; Arquivo = $d.FullName; Parametros = $(if ($info) { $info.Parametros }) })
+    }
+    # Telas azuis sem .dmp (apagado ou não gravado) ficam só no histórico.
+    foreach ($e in $eventos) {
+        $texto = "$($e.Properties[0].Value)"
+        if ($texto -notmatch '0x([0-9A-Fa-f]{1,8})') { continue }
+        $codigo = Nome-CodigoTelaAzul ([Convert]::ToUInt32($Matches[1], 16))
+        $jaTem = @($ocorrencias | Where-Object { $_.Codigo -eq $codigo -and [math]::Abs(($_.Data - $e.TimeCreated).TotalMinutes) -lt 30 }).Count
+        if (-not $jaTem) { $ocorrencias.Add([pscustomobject]@{ Data = $e.TimeCreated; Codigo = $codigo; Arquivo = '(sem relatório .dmp)'; Parametros = '' }) }
+    }
+    $ocorrencias = @($ocorrencias | Sort-Object Data -Descending)
+
+    if (-not $ocorrencias.Count) {
+        Ok 'Nenhuma tela azul registrada nos últimos 90 dias.'
+        Write-Host 'Se o PC desliga ou reinicia sozinho sem tela azul, veja "Eventos críticos" (pode ser fonte, bateria ou temperatura).'
+        Escrever-Log 'Tela azul: nenhuma registrada'
+        if ($script:Automatico -or $gravaDump) { return }
+    } else {
+        Write-Host ''
+        Write-Host ("{0} tela(s) azul(is) encontrada(s):" -f $ocorrencias.Count)
+        foreach ($o in $ocorrencias | Select-Object -First 10) {
+            $desc = if ($o.Codigo -eq '?') { [pscustomobject]@{ Nome = 'código não lido (relatório ilegível)' } } else { Descrever-CodigoTelaAzul $o.Codigo }
+            Write-Host ('  {0:dd/MM/yyyy HH:mm}  {1}  {2}' -f $o.Data, $o.Codigo, $desc.Nome) -ForegroundColor Yellow
+        }
+        $porCodigo = @($ocorrencias | Where-Object Codigo -ne '?' | Group-Object Codigo | Sort-Object Count -Descending)
+        Write-Host ''
+        Write-Host 'Causas prováveis:' -ForegroundColor DarkCyan
+        foreach ($g in $porCodigo | Select-Object -First 3) {
+            $desc = Descrever-CodigoTelaAzul $g.Name
+            Write-Host ("  {0}x {1} ({2}): {3}" -f $g.Count, $desc.Nome, $g.Name, $desc.Causa)
+        }
+        if ($porCodigo.Count -gt 2) { Write-Host '  Códigos diferentes a cada vez costumam indicar hardware (memória RAM, temperatura ou fonte).' }
+        Escrever-Log ("Tela azul: {0} ocorrência(s), mais comum {1}" -f $ocorrencias.Count, $(if ($porCodigo.Count) { $porCodigo[0].Name } else { '?' }))
+    }
+    if ($script:Automatico) { return }
+
+    $kd = Obter-Depurador
+    while ($true) {
+        Write-Host ''
+        $opcoes = @()
+        if ($dumps.Count) { $opcoes += 'A = descobrir o driver culpado (analisa o relatório mais recente)'; $opcoes += 'C = copiar os relatórios para o chamado (.zip)' }
+        if (-not $gravaDump) { $opcoes += 'G = ligar a gravação de relatórios de tela azul' }
+        if (-not $opcoes.Count) { return }
+        foreach ($o in $opcoes) { Write-Host "  $o" }
+        $op = (Read-Host 'Escolha (Enter volta)').Trim().ToUpper()
+        if (-not $op) { return }
+        switch ($op) {
+            'A' {
+                if (-not $dumps.Count) { Aviso 'Não há relatório .dmp para analisar.'; break }
+                if (-not $kd) {
+                    Aviso 'Para achar o driver culpado é preciso o depurador da Microsoft (WinDbg, cerca de 100 MB).'
+                    if (-not (Confirmar-Internet '2 a 5 minutos para instalar')) { break }
+                    $winget = Obter-Winget
+                    if (-not $winget) { Erro 'winget não encontrado: instale o WinDbg pela Microsoft Store.'; break }
+                    & $winget install --id Microsoft.WinDbg -e --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Host
+                    $kd = Obter-Depurador
+                    if (-not $kd) { Erro 'O WinDbg não foi instalado (veja a mensagem acima).'; break }
+                    Escrever-Log 'Instalou o WinDbg para analisar tela azul'
+                }
+                $alvo = $dumps | Where-Object { $_.Name -ne 'MEMORY.DMP' } | Select-Object -First 1
+                if (-not $alvo) { $alvo = $dumps[0] }
+                Write-Host "Relatório: $($alvo.FullName)"
+                if (-not (Confirmar-Internet '1 a 5 minutos (baixa os símbolos da Microsoft na primeira vez)')) { break }
+                Iniciar-Etapas 1
+                Etapa 'Analisando o relatório com o depurador...'
+                $r = Analisar-ComDepurador $kd $alvo.FullName
+                Limpar-Linha
+                $txt = Join-Path $PastaTI ('TelaAzul_Analise_{0}_{1:yyyy-MM-dd_HHmm}.txt' -f $env:COMPUTERNAME, (Get-Date))
+                $r.Texto | Set-Content -LiteralPath $txt -Encoding UTF8
+                $imagem = $r.Campos['IMAGE_NAME']
+                if ($r.Texto -notmatch 'Bugcheck Analysis') {
+                    Erro "O depurador não conseguiu abrir o relatório. Saída em $txt"
+                    Write-Host 'Alternativa: abra o WinDbg pelo menu Iniciar, File > Open dump file, e digite !analyze -v'
+                    break
+                }
+                if (-not $imagem) { Aviso "O depurador não apontou um driver. Análise completa em $txt"; break }
+                Write-Host ''
+                Write-Host 'Resultado da análise:' -ForegroundColor DarkCyan
+                Write-Host "  Arquivo culpado: $imagem"
+                if ($r.Campos['PROCESS_NAME']) { Write-Host "  Programa em uso na hora: $($r.Campos['PROCESS_NAME'])" }
+                if ($r.Campos['FAILURE_BUCKET_ID']) { Write-Host "  Assinatura do erro: $($r.Campos['FAILURE_BUCKET_ID'])" }
+                if ($imagem -match '^(ntoskrnl|ntkrnlmp|ntkrnlpa|ntkrpamp|hal|ntfs|memory_corruption)\b') {
+                    Write-Host '  O culpado apontado é o próprio Windows: costuma ser memória RAM, disco ou outro driver. Rode SFC/DISM e teste a memória.'
+                } else {
+                    if ($imagem -match '\.sys$') { Write-Host "  Driver: $(Descrever-Driver $imagem)" }
+                    Write-Host '  O que fazer: atualize esse driver/programa pelo site do fabricante do PC (ou volte a versão anterior no Gerenciador de Dispositivos).'
+                }
+                Write-Host "Análise completa salva em $txt"
+                Escrever-Log "Tela azul: análise com depurador apontou $imagem"
+            }
+            'C' {
+                $zip = Join-Path $PastaTI ('TelaAzul_{0}_{1:yyyy-MM-dd_HHmm}.zip' -f $env:COMPUTERNAME, (Get-Date))
+                # O MEMORY.DMP pode ter vários GB: vai só se não houver minidumps.
+                $arquivos = @($dumps | Where-Object { $_.Name -ne 'MEMORY.DMP' })
+                if (-not $arquivos.Count) { $arquivos = $dumps }
+                $temp = Join-Path $env:TEMP ('PainelTI_dumps_{0}' -f [guid]::NewGuid())
+                try {
+                    New-Item -ItemType Directory -Path $temp -Force | Out-Null
+                    $arquivos | Select-Object -First 10 | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $temp -ErrorAction Stop }
+                    Compress-Archive -Path (Join-Path $temp '*') -DestinationPath $zip -Force -ErrorAction Stop
+                    Ok "Relatórios compactados em $zip"
+                    Start-Process explorer.exe -ArgumentList "/select,`"$zip`""
+                    Escrever-Log "Tela azul: relatórios copiados para $zip"
+                } catch { Erro "Não consegui compactar: $($_.Exception.Message)" }
+                finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+            'G' {
+                # 7 = despejo automático (padrão do Windows): grava o minidump na próxima tela azul.
+                try {
+                    Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' -Name CrashDumpEnabled -Value 7 -Type DWord -ErrorAction Stop
+                    $gravaDump = $true
+                    Ok 'Gravação ligada: a próxima tela azul vai gerar o relatório (precisa de arquivo de paginação no C:).'
+                    Escrever-Log 'Tela azul: ligou a gravação de relatórios'
+                } catch { Erro "Não consegui ligar: $($_.Exception.Message)" }
+            }
+            default { Aviso 'Opção inválida.' }
+        }
+    }
+}
+
+# ---------- Perfis e contas de usuário ----------
+
+$ChavePerfis = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+
+# Perfis do PC com a situação de cada um.
+function Listar-Perfis {
+    $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach ($p in @(Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue | Where-Object { -not $_.Special -and $_.SID -like 'S-1-*' })) {
+        $nome = try { (New-Object Security.Principal.SecurityIdentifier $p.SID).Translate([Security.Principal.NTAccount]).Value } catch { Split-Path $p.LocalPath -Leaf }
+        $problemas = @()
+        # Status: 1 = temporário, 8 = corrompido (bits do Win32_UserProfile).
+        if ($p.Status -band 1 -or $p.LocalPath -match '\\TEMP(\.\w+)?$') { $problemas += 'TEMPORÁRIO' }
+        if ($p.Status -band 8) { $problemas += 'CORROMPIDO' }
+        if (Test-Path -LiteralPath "$ChavePerfis\$($p.SID).bak") { $problemas += 'com .bak no registro' }
+        if (-not (Test-Path -LiteralPath $p.LocalPath)) { $problemas += 'pasta não existe' }
+        [pscustomobject]@{
+            Nome = $nome; Sid = $p.SID; Pasta = $p.LocalPath; Carregado = [bool]$p.Loaded
+            UltimoUso = $p.LastUseTime; EuMesmo = ($p.SID -eq $eu); Problemas = $problemas
+        }
+    }
+}
+
+function Mostrar-Perfis($perfis) {
+    $i = 0
+    foreach ($p in $perfis) {
+        $i++
+        $uso = if ($p.Carregado) { 'em uso agora' } elseif ($p.UltimoUso) { 'último uso {0:dd/MM/yyyy}' -f $p.UltimoUso } else { 'sem data de uso' }
+        $cor = if ($p.Problemas.Count) { 'Yellow' } else { 'Gray' }
+        Write-Host ('  {0,2}. {1}  ({2}, {3}){4}' -f $i, $p.Nome, $p.Pasta, $uso, $(if ($p.Problemas.Count) { '  <- ' + ($p.Problemas -join ', ') } else { '' })) -ForegroundColor $cor
+    }
+}
+
+function Escolher-Perfil($perfis, [string]$pergunta) {
+    $r = (Read-Host $pergunta).Trim()
+    if ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le @($perfis).Count) { return @($perfis)[[int]$r - 1] }
+    if ($r) { Aviso 'Opção inválida.' }
+    return $null
+}
+
+# Volta o perfil verdadeiro quando o Windows entra com perfil temporário (chave SID.bak no registro).
+function Corrigir-PerfilTemporario {
+    $baks = @(Get-ChildItem -LiteralPath $ChavePerfis -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'S-1-*.bak' })
+    if (-not $baks.Count) { Ok 'Nenhum perfil com ".bak" no registro: o problema de perfil temporário não é esse.'; return }
+    foreach ($b in $baks) {
+        $sid = $b.PSChildName -replace '\.bak$', ''
+        $pasta = [Environment]::ExpandEnvironmentVariables("$((Get-ItemProperty -LiteralPath $b.PSPath -ErrorAction SilentlyContinue).ProfileImagePath)")
+        $nome = try { (New-Object Security.Principal.SecurityIdentifier $sid).Translate([Security.Principal.NTAccount]).Value } catch { $sid }
+        Write-Host ''
+        Write-Host "Perfil de $nome ($pasta)"
+        $carregado = Get-CimInstance Win32_UserProfile -Filter "SID = '$sid'" -ErrorAction SilentlyContinue | Where-Object Loaded
+        if ($carregado) { Aviso 'Essa pessoa está conectada agora: peça para sair da conta (Sair, não só bloquear) e rode de novo.'; continue }
+        $principal = [Environment]::ExpandEnvironmentVariables("$((Get-ItemProperty -LiteralPath "$ChavePerfis\$sid" -ErrorAction SilentlyContinue).ProfileImagePath)")
+        $temporaria = { param($c) -not $c -or $c -match '\\TEMP(\.\w+)?$' -or -not (Test-Path -LiteralPath $c) }
+        # Caso invertido: a chave principal já é o perfil verdadeiro e a .bak é que sobrou: só tira a .bak.
+        $soApagarBak = $principal -and -not (& $temporaria $principal) -and (& $temporaria $pasta)
+        if (-not $soApagarBak -and (& $temporaria $pasta)) { Erro "A pasta do perfil ($pasta) não existe: use Recriar perfil."; continue }
+        if (-not $soApagarBak -and $principal -and -not (& $temporaria $principal)) {
+            Erro "As duas entradas do registro apontam para pastas reais ($principal e $pasta). Não dá para saber qual é a certa: corrija à mão."
+            continue
+        }
+        if (-not (Confirmar 'Corrigir este perfil? (é feito backup do registro antes)')) { continue }
+        $backup = Join-Path $PastaTI ('PerfilRegistro_{0}_{1:yyyy-MM-dd_HHmmss}.reg' -f $sid, (Get-Date))
+        reg.exe export (Chave-ParaRegExe $ChavePerfis) $backup /y | Out-Null
+        if ($LASTEXITCODE -ne 0) { Erro 'Não consegui fazer o backup do registro: nada foi alterado.'; continue }
+        try {
+            if ($soApagarBak) {
+                Remove-Item -LiteralPath $b.PSPath -Recurse -Force -ErrorAction Stop
+                Ok "Corrigido (sobra .bak removida). Peça para $nome entrar de novo. Backup do registro: $backup"
+                Escrever-Log "Perfil temporário corrigido para $nome ($sid): .bak removida"
+                continue
+            }
+            # A chave sem .bak aponta para o perfil temporário: sai. A .bak (perfil verdadeiro) volta a ser a principal.
+            if (Test-Path -LiteralPath "$ChavePerfis\$sid") { Remove-Item -LiteralPath "$ChavePerfis\$sid" -Recurse -Force -ErrorAction Stop }
+            Rename-Item -LiteralPath $b.PSPath -NewName $sid -ErrorAction Stop
+            Set-ItemProperty -LiteralPath "$ChavePerfis\$sid" -Name RefCount -Value 0 -Type DWord -ErrorAction SilentlyContinue
+            Set-ItemProperty -LiteralPath "$ChavePerfis\$sid" -Name State -Value 0 -Type DWord -ErrorAction SilentlyContinue
+            Ok "Corrigido. Peça para $nome entrar de novo. Backup do registro: $backup"
+            Escrever-Log "Perfil temporário corrigido para $nome ($sid)"
+        } catch {
+            Erro "Falhou: $($_.Exception.Message). Voltando o registro do backup..."
+            reg.exe import $backup 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) { Ok 'Registro restaurado: nada mudou.' } else { Erro "Não consegui restaurar: abra o arquivo $backup para desfazer." }
+        }
+    }
+}
+
+# Perfil corrompido: renomeia a pasta (dados preservados) e tira o perfil do registro.
+# No próximo login o Windows cria um perfil novo; depois, "Copiar dados do perfil antigo".
+function Recriar-Perfil($perfis) {
+    Write-Host ''
+    Write-Host 'Recriar o perfil resolve: menu Iniciar/pesquisa quebrados, área de trabalho que não carrega,'
+    Write-Host 'erros ao entrar na conta. Os arquivos ficam na pasta antiga e são copiados depois.'
+    $p = Escolher-Perfil $perfis 'Número do perfil a recriar (Enter volta)'
+    if (-not $p) { return }
+    if ($p.EuMesmo) { Erro 'Não dá para recriar o perfil da conta que está usando o painel.'; return }
+    if ($p.Carregado) { Erro "$($p.Nome) está conectado agora: peça para sair da conta (ou reinicie o PC) e rode de novo."; return }
+    if (Test-Path -LiteralPath "$ChavePerfis\$($p.Sid).bak") { Erro 'Este perfil tem ".bak" no registro: use primeiro a opção 1 (Corrigir perfil temporário).'; return }
+    if (-not (Test-Path -LiteralPath $p.Pasta)) { Erro "A pasta $($p.Pasta) não existe: não há o que recriar."; return }
+    $novaPasta = '{0}.antigo_{1:yyyyMMdd_HHmm}' -f $p.Pasta, (Get-Date)
+    Aviso "A pasta $($p.Pasta) vira $novaPasta e o perfil sai do registro."
+    Aviso 'Depois do novo login, Outlook, OneDrive, Teams e impressoras precisam ser configurados de novo.'
+    if (-not (Confirmar "Recriar o perfil de $($p.Nome)?")) { return }
+    $backup = Join-Path $PastaTI ('PerfilRegistro_{0}_{1:yyyy-MM-dd_HHmmss}.reg' -f $p.Sid, (Get-Date))
+    reg.exe export (Chave-ParaRegExe $ChavePerfis) $backup /y | Out-Null
+    if ($LASTEXITCODE -ne 0) { Erro 'Não consegui fazer o backup do registro: nada foi alterado.'; return }
+    try {
+        Rename-Item -LiteralPath $p.Pasta -NewName (Split-Path $novaPasta -Leaf) -ErrorAction Stop
+    } catch { Erro "Não consegui renomear a pasta (arquivo em uso? reinicie o PC e tente de novo): $($_.Exception.Message)"; return }
+    try {
+        foreach ($k in "$ChavePerfis\$($p.Sid)", "$ChavePerfis\$($p.Sid).bak") {
+            if (Test-Path -LiteralPath $k) { Remove-Item -LiteralPath $k -Recurse -Force -ErrorAction Stop }
+        }
+    } catch {
+        Erro "Não consegui tirar o perfil do registro: $($_.Exception.Message)"
+        Write-Host "A pasta já foi renomeada para $novaPasta. Para desfazer, volte o nome dela para $(Split-Path $p.Pasta -Leaf)."
+        return
+    }
+    Ok "Perfil removido do registro; arquivos preservados em $novaPasta"
+    Write-Host 'Agora: peça para a pessoa entrar na conta (o Windows cria o perfil novo) e depois use'
+    Write-Host '"Copiar dados do perfil antigo" nesta mesma opção.'
+    Escrever-Log "Perfil recriado: $($p.Nome), pasta antiga $novaPasta"
+}
+
+# Copia Área de Trabalho, Documentos etc. do perfil antigo (.antigo_*) para o perfil novo.
+function Copiar-PerfilAntigo($perfis) {
+    $antigos = @(Get-ChildItem -LiteralPath (Join-Path $env:SystemDrive 'Users') -Directory -Force -ErrorAction SilentlyContinue | Where-Object Name -like '*.antigo_*')
+    if (-not $antigos.Count) { Aviso 'Nenhuma pasta de perfil antigo (*.antigo_*) encontrada.'; return }
+    $i = 0
+    foreach ($a in $antigos) { $i++; Write-Host ('  {0}. {1}' -f $i, $a.FullName) }
+    $r = (Read-Host 'Número da pasta antiga (Enter volta)').Trim()
+    if (-not ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $antigos.Count)) { return }
+    $antigo = $antigos[[int]$r - 1]
+    $base = $antigo.Name -replace '\.antigo_.*$', ''
+    $possiveis = @($perfis | Where-Object { (Split-Path $_.Pasta -Leaf) -match ('^' + [regex]::Escape($base) + '(\.\d+|\.[^.]+\.\d+)?$') -and $_.Pasta -notlike '*.antigo_*' })
+    $novo = if ($possiveis.Count -eq 1) { $possiveis[0] } else { $null }
+    if (-not $novo) {
+        Write-Host 'Perfil novo não identificado pelo nome. Escolha o perfil de destino:'
+        Mostrar-Perfis $perfis
+        $novo = Escolher-Perfil $perfis 'Número do perfil de destino (Enter volta)'
+        if (-not $novo) { return }
+    }
+    if ($novo.Pasta -eq $antigo.FullName) { Erro 'Origem e destino são a mesma pasta.'; return }
+    if (-not (Test-Path -LiteralPath $novo.Pasta)) { Erro 'O perfil novo ainda não existe: peça para a pessoa entrar na conta primeiro.'; return }
+    $pastas = 'Desktop', 'Documents', 'Downloads', 'Pictures', 'Videos', 'Music', 'Favorites', 'Links', 'Contacts'
+    Write-Host "De:   $($antigo.FullName)"
+    Write-Host "Para: $($novo.Pasta)  ($($novo.Nome))"
+    Write-Host 'Pastas: Área de Trabalho, Documentos, Downloads, Imagens, Vídeos, Músicas, Favoritos, favoritos do Edge/Chrome e assinaturas do Outlook.'
+    Write-Host 'Pastas no OneDrive voltam sozinhas pela sincronização e não são copiadas.'
+    if (-not (Confirmar 'Copiar? (nada é apagado; arquivos mais novos no destino são mantidos)')) { return }
+    $log = Join-Path $PastaTI ('CopiaPerfil_{0:yyyy-MM-dd_HHmm}.log' -f (Get-Date))
+    $extras = @(
+        @('AppData\Roaming\Microsoft\Signatures', 'Assinaturas do Outlook'),
+        @('AppData\Local\Microsoft\Edge\User Data\Default', 'Favoritos do Edge', 'Bookmarks'),
+        @('AppData\Local\Google\Chrome\User Data\Default', 'Favoritos do Chrome', 'Bookmarks'),
+        @('AppData\Local\Packages\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe\LocalState', 'Notas autoadesivas')
+    )
+    Iniciar-Etapas ($pastas.Count + $extras.Count)
+    $falhas = @()
+    foreach ($nomePasta in $pastas) {
+        Etapa "Copiando $nomePasta..."
+        $de = Join-Path $antigo.FullName $nomePasta
+        if (-not (Test-Path -LiteralPath $de)) { continue }
+        if (-not (Copiar-Pasta $de (Join-Path $novo.Pasta $nomePasta) $log -ManterMaisNovos)) { $falhas += $nomePasta }
+    }
+    foreach ($x in $extras) {
+        Etapa "Copiando $($x[1])..."
+        $de = Join-Path $antigo.FullName $x[0]
+        if (-not (Test-Path -LiteralPath $de)) { continue }
+        $para = Join-Path $novo.Pasta $x[0]
+        if ($x.Count -gt 2) {
+            # Só o arquivo de favoritos, com o navegador fechado (senão ele regrava o antigo).
+            $arq = Join-Path $de $x[2]
+            if (-not (Test-Path -LiteralPath $arq)) { continue }
+            if (Get-Process msedge, chrome -ErrorAction SilentlyContinue) { $falhas += "$($x[1]) (feche o navegador e rode de novo)"; continue }
+            New-Item -ItemType Directory -Path $para -Force -ErrorAction SilentlyContinue | Out-Null
+            $destinoArq = Join-Path $para $x[2]
+            try {
+                if (Test-Path -LiteralPath $destinoArq) { Copy-Item -LiteralPath $destinoArq -Destination ('{0}.antes_copia_{1:yyyyMMdd_HHmm}' -f $destinoArq, (Get-Date)) -ErrorAction Stop }
+                Copy-Item -LiteralPath $arq -Destination $destinoArq -Force -ErrorAction Stop
+            } catch { $falhas += $x[1] }
+        } elseif (-not (Copiar-Pasta $de $para $log -ManterMaisNovos)) { $falhas += $x[1] }
+    }
+    Limpar-Linha
+    if ($falhas.Count) { Aviso "Não copiado: $($falhas -join ', '). Detalhes em $log" } else { Ok "Dados copiados. Log: $log" }
+    Write-Host "Quando a pessoa confirmar que está tudo certo, a pasta $($antigo.FullName) pode ser apagada."
+    Escrever-Log "Copiou dados de $($antigo.FullName) para $($novo.Pasta)"
+}
+
+# Apaga perfis sem uso (conta que saiu da empresa, PC compartilhado) para liberar espaço.
+function Remover-PerfisAntigos($perfis) {
+    $logado = Obter-UsuarioLogado
+    $candidatos = @($perfis | Where-Object { -not $_.Carregado -and -not $_.EuMesmo -and -not ($logado -and $_.Sid -eq $logado.Sid) -and
+        -not (Test-Path -LiteralPath "$ChavePerfis\$($_.Sid).bak") -and $_.UltimoUso -and $_.UltimoUso -lt (Get-Date).AddDays(-90) })
+    if (-not $candidatos.Count) { Ok 'Nenhum perfil sem uso há mais de 90 dias.'; return }
+    Write-Host 'Perfis sem uso há mais de 90 dias (a data pode ser imprecisa: confirme com a pessoa/gestor antes de apagar):'
+    Iniciar-Etapas $candidatos.Count
+    $i = 0
+    foreach ($c in $candidatos) {
+        Etapa "Medindo $($c.Pasta)..."
+        $c | Add-Member -NotePropertyName Tamanho -NotePropertyValue (Medir-Pasta $c.Pasta $null $null) -Force
+    }
+    Limpar-Linha
+    foreach ($c in $candidatos) { $i++; Write-Host ('  {0,2}. {1}  ({2}, último uso {3:dd/MM/yyyy}, {4:N1} GB)' -f $i, $c.Nome, $c.Pasta, $c.UltimoUso, ($c.Tamanho / 1GB)) }
+    $r = (Read-Host 'Números a apagar, separados por vírgula (Enter volta)').Trim()
+    if (-not $r) { return }
+    $escolhidos = @($r -split '[,; ]+' | Where-Object { $_ -match '^\d+$' -and [int]$_ -ge 1 -and [int]$_ -le $candidatos.Count } | Select-Object -Unique | ForEach-Object { $candidatos[[int]$_ - 1] })
+    if (-not $escolhidos.Count) { Aviso 'Nenhum número válido.'; return }
+    Write-Host ''
+    Write-Host 'ATENÇÃO: os perfis abaixo serão APAGADOS com todos os arquivos (Área de Trabalho, Documentos...). Não dá para desfazer.' -ForegroundColor Red
+    foreach ($e in $escolhidos) { Write-Host "  $($e.Nome)  ($($e.Pasta))" -ForegroundColor Red }
+    if ((Read-Host 'Para confirmar, digite APAGAR').Trim() -cne 'APAGAR') { Aviso 'Cancelado.'; return }
+    foreach ($e in $escolhidos) {
+        try {
+            Get-CimInstance Win32_UserProfile -Filter "SID = '$($e.Sid)'" -ErrorAction Stop | Remove-CimInstance -ErrorAction Stop
+            Ok "Apagado: $($e.Nome)"
+            Escrever-Log "Perfil apagado: $($e.Nome) ($($e.Pasta))"
+        } catch { Erro "$($e.Nome): $($_.Exception.Message)" }
+    }
+}
+
+function Perfis-Usuario {
+    Titulo 'Perfis de usuário'
+    while ($true) {
+        Iniciar-Etapas 1
+        Etapa 'Lendo os perfis...'
+        $perfis = @(Listar-Perfis | Sort-Object Nome)
+        Limpar-Linha
+        Write-Host ''
+        Mostrar-Perfis $perfis
+        $logado = Obter-UsuarioLogado
+        if ($logado -and $logado.Perfil -match '\\TEMP(\.\w+)?$') { Aviso "$($logado.Nome) entrou com PERFIL TEMPORÁRIO: arquivos salvos agora somem ao sair. Use a opção 1." }
+        $semRegistro = @(Get-ChildItem -LiteralPath (Join-Path $env:SystemDrive 'Users') -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notin 'Public', 'Default', 'Default User', 'All Users' -and $_.Name -notlike '*.antigo_*' -and $_.FullName -notin $perfis.Pasta })
+        if ($semRegistro.Count) { Write-Host "  Pastas em Users sem perfil no registro: $(($semRegistro.Name) -join ', ')" -ForegroundColor DarkGray }
+        Escrever-Log "Perfis: $($perfis.Count) perfil(is), $(@($perfis | Where-Object { $_.Problemas.Count }).Count) com problema"
+        if ($script:Automatico) { return }
+        Write-Host ''
+        Write-Host '  [1] Corrigir perfil temporário ("Você entrou com um perfil temporário")'
+        Write-Host '  [2] Recriar perfil corrompido (mantém os arquivos)'
+        Write-Host '  [3] Copiar dados do perfil antigo para o novo'
+        Write-Host '  [4] Apagar perfis sem uso há mais de 90 dias (liberar espaço)'
+        Write-Host '  [0] Voltar'
+        switch ("$(Read-Host 'Escolha')".Trim()) {
+            '1' { Corrigir-PerfilTemporario }
+            '2' { Recriar-Perfil $perfis }
+            '3' { Copiar-PerfilAntigo $perfis }
+            '4' { Remover-PerfisAntigos $perfis }
+            default { return }
+        }
+        Write-Host ''
+        Read-Host 'Enter para atualizar a lista' | Out-Null
+    }
+}
+
+# Grupo Administradores pelo SID (o nome muda com o idioma do Windows).
+function Grupo-Administradores { (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value.Split('\')[-1] }
+
+# Membros do grupo Administradores via ADSI (o Get-LocalGroupMember falha com contas do Entra ID removidas).
+function Membros-Administradores {
+    $grupo = [ADSI]"WinNT://$env:COMPUTERNAME/$(Grupo-Administradores),group"
+    @($grupo.Invoke('Members')) | ForEach-Object {
+        $caminho = $_.GetType().InvokeMember('ADsPath', 'GetProperty', $null, $_, $null)
+        # WinNT://DOMINIO/usuario, WinNT://GRUPODETRABALHO/PC/usuario ou WinNT://S-1-12-1-... (conta do Entra ID)
+        $partes = @(($caminho -replace '^WinNT://', '') -split '/')
+        $nome = if ($partes.Count -ge 2) { $partes[-2] + '\' + $partes[-1] } else { $partes[0] }
+        $sid = try { (New-Object Security.Principal.SecurityIdentifier ([byte[]]$_.GetType().InvokeMember('objectSid', 'GetProperty', $null, $_, $null)), 0).Value } catch { $null }
+        if (-not $sid -and $nome -match '^S-1-[\d-]+$') { $sid = $nome }
+        if ($sid -and $nome -match '^S-1-') { try { $nome = (New-Object Security.Principal.SecurityIdentifier $sid).Translate([Security.Principal.NTAccount]).Value } catch {} }
+        [pscustomobject]@{ Nome = $nome; Sid = $sid }
+    }
+}
+
+function Contas-Locais {
+    Titulo 'Contas locais e administradores'
+    while ($true) {
+        $contas = @(Get-LocalUser -ErrorAction SilentlyContinue | Sort-Object Name)
+        $admins = @(try { Membros-Administradores } catch { })
+        Write-Host ''
+        Write-Host 'Contas locais deste PC:' -ForegroundColor DarkCyan
+        $i = 0
+        foreach ($c in $contas) {
+            $i++
+            $ehAdmin = @($admins | Where-Object { $_.Sid -eq $c.SID.Value }).Count -gt 0
+            $situacao = if ($c.Enabled) { 'ativa' } else { 'desativada' }
+            $ultimo = if ($c.LastLogon) { 'último login {0:dd/MM/yyyy}' -f $c.LastLogon } else { 'nunca entrou' }
+            Write-Host ('  {0,2}. {1,-22} {2,-10} {3}{4}' -f $i, $c.Name, $situacao, $ultimo, $(if ($ehAdmin) { '  [ADMIN]' } else { '' })) -ForegroundColor $(if ($c.Enabled) { 'Gray' } else { 'DarkGray' })
+        }
+        Write-Host ''
+        Write-Host "Membros do grupo $(Grupo-Administradores):" -ForegroundColor DarkCyan
+        if ($admins.Count) { $admins | ForEach-Object { Write-Host "  $($_.Nome)" } } else { Write-Host '  (não consegui ler)' }
+        Escrever-Log "Contas locais: $($contas.Count) conta(s), $($admins.Count) administrador(es)"
+        if ($script:Automatico) { return }
+        Write-Host ''
+        Write-Host '  [1] Ativar/desativar conta local      [2] Redefinir senha de conta local'
+        Write-Host '  [3] Desbloquear conta local           [4] Tornar administrador'
+        Write-Host '  [5] Tirar dos administradores         [0] Voltar'
+        $op = "$(Read-Host 'Escolha')".Trim()
+        if ($op -notin '1', '2', '3', '4', '5') { return }
+        $eu = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $euSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        if ($op -in '1', '2', '3') {
+            $r = (Read-Host 'Número da conta (Enter volta)').Trim()
+            if (-not ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $contas.Count)) { continue }
+            $conta = $contas[[int]$r - 1]
+        }
+        try {
+            switch ($op) {
+                '1' {
+                    if ("$env:COMPUTERNAME\$($conta.Name)" -eq $eu) { Erro 'Não dá para desativar a conta que está usando o painel.'; break }
+                    if ($conta.Enabled) {
+                        if (Confirmar "Desativar $($conta.Name)? (a pessoa não consegue mais entrar)") { Disable-LocalUser -Name $conta.Name -ErrorAction Stop; Ok 'Conta desativada.'; Escrever-Log "Desativou a conta local $($conta.Name)" }
+                    } elseif (Confirmar "Ativar $($conta.Name)?") { Enable-LocalUser -Name $conta.Name -ErrorAction Stop; Ok 'Conta ativada.'; Escrever-Log "Ativou a conta local $($conta.Name)" }
+                }
+                '2' {
+                    $s1 = Read-Host "Nova senha para $($conta.Name)" -AsSecureString
+                    $s2 = Read-Host 'Repita a senha' -AsSecureString
+                    $b1 = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s1)
+                    $b2 = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s2)
+                    try {
+                        # Compara byte a byte na memória protegida, sem criar texto com a senha.
+                        $n1 = [Runtime.InteropServices.Marshal]::ReadInt32($b1, -4)
+                        $iguais = $n1 -eq [Runtime.InteropServices.Marshal]::ReadInt32($b2, -4)
+                        for ($k = 0; $iguais -and $k -lt $n1; $k++) {
+                            if ([Runtime.InteropServices.Marshal]::ReadByte($b1, $k) -ne [Runtime.InteropServices.Marshal]::ReadByte($b2, $k)) { $iguais = $false }
+                        }
+                        $vazia = $n1 -eq 0
+                    } finally {
+                        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b1); [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b2)
+                    }
+                    if (-not $iguais) { Erro 'As senhas não conferem.'; break }
+                    if ($vazia) { Erro 'Senha vazia não é permitida.'; break }
+                    Set-LocalUser -Name $conta.Name -Password $s1 -ErrorAction Stop
+                    Ok 'Senha redefinida. Na próxima vez, a pessoa entra com a senha nova.'
+                    Escrever-Log "Redefiniu a senha da conta local $($conta.Name)"
+                }
+                '3' {
+                    $u = [ADSI]"WinNT://$env:COMPUTERNAME/$($conta.Name),user"
+                    if (-not $u.InvokeGet('IsAccountLocked')) { Ok 'A conta não está bloqueada.'; break }
+                    $u.InvokeSet('IsAccountLocked', $false); $u.SetInfo()
+                    Ok 'Conta desbloqueada.'; Escrever-Log "Desbloqueou a conta local $($conta.Name)"
+                }
+                '4' {
+                    Write-Host 'Exemplos: fulano (conta local), EMPRESA\fulano (domínio), AzureAD\fulano@empresa.com (Entra ID)'
+                    $quem = (Read-Host 'Conta a tornar administrador (Enter volta)').Trim()
+                    if (-not $quem) { break }
+                    if (-not (Confirmar "Dar acesso de ADMINISTRADOR a $quem neste PC?")) { break }
+                    # net localgroup aceita contas do Entra ID (AzureAD\...), que o Add-LocalGroupMember às vezes recusa.
+                    $saida = net.exe localgroup "$(Grupo-Administradores)" "$quem" /add 2>&1
+                    if ($LASTEXITCODE -eq 0) { Ok "$quem agora é administrador. Vale no próximo login."; Escrever-Log "Tornou $quem administrador" }
+                    else { Erro "Não consegui: $($saida -join ' ')" }
+                }
+                '5' {
+                    $i = 0
+                    foreach ($a in $admins) { $i++; Write-Host ('  {0}. {1}' -f $i, $a.Nome) }
+                    $r = (Read-Host 'Número de quem tirar dos administradores (Enter volta)').Trim()
+                    if (-not ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $admins.Count)) { break }
+                    $membro = $admins[[int]$r - 1]
+                    $quem = $membro.Nome
+                    if (($membro.Sid -and $membro.Sid -eq $euSid) -or $quem -eq $eu) { Erro 'Não dá para tirar a conta que está usando o painel (você perderia o acesso de admin).'; break }
+                    if ($admins.Count -le 1) { Erro 'É o único administrador: o PC ficaria sem admin.'; break }
+                    if (-not (Confirmar "Tirar $quem dos administradores?")) { break }
+                    $nomeConta = if ($quem -like "$env:COMPUTERNAME\*") { $quem.Split('\')[-1] } else { $quem }
+                    $saida = net.exe localgroup "$(Grupo-Administradores)" "$nomeConta" /delete 2>&1
+                    if ($LASTEXITCODE -eq 0) { Ok "$quem não é mais administrador."; Escrever-Log "Tirou $quem dos administradores" }
+                    else { Erro "Não consegui: $($saida -join ' ')" }
+                }
+            }
+        } catch { Erro $_.Exception.Message }
+    }
+}
+
+# ---------- Gestão: vários PCs da rede ----------
+
+# PC responde? Ping primeiro; se a rede bloqueia ping, tenta as portas do acesso remoto (WinRM 5985, RPC 135).
+function PC-Responde([string]$pc) {
+    if (Test-Connection -ComputerName $pc -Count 1 -Quiet -ErrorAction SilentlyContinue) { return $true }
+    foreach ($porta in 5985, 135) {
+        $tcp = New-Object Net.Sockets.TcpClient
+        try { if ($tcp.ConnectAsync($pc, $porta).Wait(1500) -and $tcp.Connected) { return $true } } catch {}
+        finally { $tcp.Close() }
+    }
+    return $false
+}
+
+# Lista de PCs: digitada, de um arquivo ou do domínio (Active Directory, sem precisar do RSAT).
+function Escolher-PCs {
+    Write-Host '  [1] Digitar os nomes (ou IPs)'
+    Write-Host '  [2] Ler de um arquivo .txt (um PC por linha)'
+    Write-Host '  [3] Buscar os PCs do domínio (Active Directory)'
+    switch ("$(Read-Host 'De onde vem a lista? (Enter volta)')".Trim()) {
+        '1' { return @(("$(Read-Host 'Nomes separados por vírgula')" -split '[,; ]+') | Where-Object { $_ }) }
+        '2' {
+            $padrao = if ($global:PainelArquivo) { Join-Path (Split-Path $global:PainelArquivo) 'computadores.txt' } else { '' }
+            $arq = "$(Read-Host "Caminho do arquivo (Enter = $padrao)")".Trim().Trim('"')
+            if (-not $arq) { $arq = $padrao }
+            if (-not ($arq -and (Test-Path -LiteralPath $arq))) { Erro 'Arquivo não encontrado.'; return @() }
+            return @(Get-Content -LiteralPath $arq | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notlike '#*' })
+        }
+        '3' {
+            $filtro = "$(Read-Host 'Filtro do nome, ex.: NB-* (Enter = todos)')".Trim()
+            if (-not $filtro) { $filtro = '*' }
+            $filtro = $filtro -replace '[()\\]', ''
+            try {
+                $busca = New-Object DirectoryServices.DirectorySearcher
+                # Só computadores ativos (bit 2 = conta desativada).
+                $busca.Filter = "(&(objectCategory=computer)(name=$filtro)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))"
+                $busca.PageSize = 500
+                [void]$busca.PropertiesToLoad.Add('name')
+                $nomes = @($busca.FindAll() | ForEach-Object { "$($_.Properties['name'])" } | Sort-Object)
+                Write-Host "$($nomes.Count) PC(s) encontrado(s) no domínio."
+                return $nomes
+            } catch { Erro "Não consegui consultar o domínio (este PC está no domínio?): $($_.Exception.Message)"; return @() }
+        }
+    }
+    return @()
+}
+
+# Coleta os dados de um PC por CIM (WinRM; se falhar, DCOM). Nada é alterado no PC.
+function Inventariar-PC([string]$pc, $credencial) {
+    $r = [ordered]@{ PC = $pc; Situacao = ''; Usuario = ''; Windows = ''; Compilacao = ''; LigadoDias = ''; DiscoLivreGB = ''
+        RAMGB = ''; Modelo = ''; Serie = ''; UltimaAtualizacao = ''; BitLocker = ''; Defender = ''; ReinicioPendente = ''; Problemas = '' }
+    if (-not (PC-Responde $pc)) { $r.Situacao = 'Desligado/inacessível'; $r.Problemas = 'não responde na rede'; return [pscustomobject]$r }
+    $sessao = $null
+    $parametros = @{ ComputerName = $pc; OperationTimeoutSec = 20; ErrorAction = 'Stop' }
+    if ($credencial) { $parametros.Credential = $credencial }
+    try { $sessao = New-CimSession @parametros }
+    catch {
+        try { $sessao = New-CimSession @parametros -SessionOption (New-CimSessionOption -Protocol Dcom) }
+        catch { $r.Situacao = 'Sem acesso'; $r.Problemas = "sem acesso remoto ($($_.Exception.Message.Split([char]10)[0]))"; return [pscustomobject]$r }
+    }
+    $problemas = @()
+    try {
+        $os = Get-CimInstance -CimSession $sessao Win32_OperatingSystem -ErrorAction Stop
+        $cs = Get-CimInstance -CimSession $sessao Win32_ComputerSystem -ErrorAction SilentlyContinue
+        $bios = Get-CimInstance -CimSession $sessao Win32_BIOS -ErrorAction SilentlyContinue
+        $disco = Get-CimInstance -CimSession $sessao Win32_LogicalDisk -Filter "DeviceID = '$($os.SystemDrive)'" -ErrorAction SilentlyContinue
+        $r.Situacao = 'OK'
+        $r.Usuario = "$($cs.UserName)"
+        $r.Windows = $os.Caption -replace '^Microsoft ', ''
+        $r.Compilacao = $os.BuildNumber
+        $dias = [math]::Floor(((Get-Date) - $os.LastBootUpTime).TotalDays)
+        $r.LigadoDias = $dias
+        if ($dias -ge 14) { $problemas += "sem reiniciar há $dias dias" }
+        if ($disco -and $disco.Size) {
+            $r.DiscoLivreGB = [math]::Round($disco.FreeSpace / 1GB, 1)
+            if ($disco.FreeSpace -lt 15GB -or $disco.FreeSpace / $disco.Size -lt 0.1) { $problemas += 'pouco espaço no disco' }
+        }
+        if ($cs) {
+            $r.RAMGB = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
+            $r.Modelo = ('{0} {1}' -f $cs.Manufacturer, $cs.Model).Trim()
+        }
+        $r.Serie = "$($bios.SerialNumber)".Trim()
+        $hotfix = @(Get-CimInstance -CimSession $sessao Win32_QuickFixEngineering -ErrorAction SilentlyContinue | Where-Object InstalledOn | Sort-Object InstalledOn -Descending)
+        if ($hotfix.Count) {
+            $r.UltimaAtualizacao = '{0:dd/MM/yyyy} ({1})' -f $hotfix[0].InstalledOn, $hotfix[0].HotFixID
+            if ($hotfix[0].InstalledOn -lt (Get-Date).AddDays(-45)) { $problemas += 'sem atualização há mais de 45 dias' }
+        }
+        $bl = Get-CimInstance -CimSession $sessao -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -Filter "DriveLetter = '$($os.SystemDrive)'" -ErrorAction SilentlyContinue
+        $r.BitLocker = switch ("$($bl.ProtectionStatus)") { '1' { 'ligado' } '0' { 'desligado' } default { 'não informado' } }
+        if ($r.BitLocker -eq 'desligado') { $problemas += 'BitLocker desligado' }
+        $mp = Get-CimInstance -CimSession $sessao -Namespace 'root\Microsoft\Windows\Defender' -ClassName MSFT_MpComputerStatus -ErrorAction SilentlyContinue
+        if ($mp -and "$($mp.AMRunningMode)" -match 'Passive|EDR|SxS') {
+            # Outro antivírus instalado: o Defender fica passivo de propósito.
+            $r.Defender = "outro antivírus (Defender $($mp.AMRunningMode))"
+        } elseif ($mp) {
+            $r.Defender = if ($mp.RealTimeProtectionEnabled) { 'ligado' } else { 'DESLIGADO' }
+            if (-not $mp.RealTimeProtectionEnabled) { $problemas += 'Defender desligado' }
+            if ($mp.AntivirusSignatureLastUpdated -and $mp.AntivirusSignatureLastUpdated -lt (Get-Date).AddDays(-7)) { $problemas += 'antivírus desatualizado' }
+        } else { $r.Defender = 'outro antivírus ou não informado' }
+        # Reinício pendente: chave RebootRequired do Windows Update, lida pelo registro remoto (StdRegProv).
+        $chaves = Invoke-CimMethod -CimSession $sessao -Namespace root\default -ClassName StdRegProv -MethodName EnumKey -Arguments @{
+            hDefKey = [uint32]2147483650; sSubKeyName = 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update' } -ErrorAction SilentlyContinue
+        $cbs = Invoke-CimMethod -CimSession $sessao -Namespace root\default -ClassName StdRegProv -MethodName EnumKey -Arguments @{
+            hDefKey = [uint32]2147483650; sSubKeyName = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing' } -ErrorAction SilentlyContinue
+        $pendente = (@($chaves.sNames) -contains 'RebootRequired') -or (@($cbs.sNames) -contains 'RebootPending')
+        $r.ReinicioPendente = if ($pendente) { 'sim' } else { 'não' }
+        if ($pendente) { $problemas += 'reinício pendente' }
+    } catch {
+        if (-not $r.Situacao) { $r.Situacao = 'Erro' }
+        $problemas += "erro na coleta: $($_.Exception.Message.Split([char]10)[0])"
+    } finally { if ($sessao) { Remove-CimSession $sessao -ErrorAction SilentlyContinue } }
+    $r.Problemas = $problemas -join '; '
+    return [pscustomobject]$r
+}
+
+function Salvar-RelatorioHtml($linhas, [string]$arquivo) {
+    $cab = 'PC', 'Situação', 'Usuário', 'Windows', 'Compilação', 'Ligado (dias)', 'Disco livre (GB)', 'RAM (GB)', 'Modelo', 'Série',
+        'Última atualização', 'BitLocker', 'Defender', 'Reinício pendente', 'Problemas'
+    $enc = { param($t) [Net.WebUtility]::HtmlEncode("$t") }
+    $sb = New-Object Text.StringBuilder
+    [void]$sb.Append('<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>Inventário de PCs</title><style>')
+    [void]$sb.Append('body{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#222}table{border-collapse:collapse;font-size:13px}')
+    [void]$sb.Append('th,td{border:1px solid #ccc;padding:4px 8px;text-align:left}th{background:#1f4e79;color:#fff;position:sticky;top:0}')
+    [void]$sb.Append('tr.problema td{background:#fff4cc}tr.fora td{background:#eee;color:#777}</style></head><body>')
+    [void]$sb.Append(('<h2>Inventário de PCs</h2><p>Gerado em {0:dd/MM/yyyy HH:mm} por {1} (Painel TI {2}). {3} PC(s), {4} com algum problema.</p>' -f
+        (Get-Date), (& $enc $env:COMPUTERNAME), $VersaoPainel, @($linhas).Count, @($linhas | Where-Object Problemas).Count))
+    [void]$sb.Append('<table><tr>')
+    foreach ($c in $cab) { [void]$sb.Append("<th>$(& $enc $c)</th>") }
+    [void]$sb.Append('</tr>')
+    foreach ($l in $linhas) {
+        $classe = if ($l.Situacao -ne 'OK') { 'fora' } elseif ($l.Problemas) { 'problema' } else { '' }
+        [void]$sb.Append("<tr class=`"$classe`">")
+        foreach ($p in $l.PSObject.Properties) { [void]$sb.Append("<td>$(& $enc $p.Value)</td>") }
+        [void]$sb.Append('</tr>')
+    }
+    [void]$sb.Append('</table></body></html>')
+    [IO.File]::WriteAllText($arquivo, $sb.ToString(), (New-Object Text.UTF8Encoding $true))
+}
+
+function Inventario-Rede {
+    Titulo 'Inventário de vários PCs da rede'
+    Write-Host 'Coleta (sem alterar nada): usuário, Windows, disco, memória, modelo e série, última atualização,'
+    Write-Host 'BitLocker, Defender e reinício pendente. Precisa de conta com acesso de admin nos PCs e do'
+    Write-Host 'acesso remoto liberado (WinRM, padrão em PCs de domínio, ou WMI/DCOM).'
+    Write-Host ''
+    $pcs = @(Escolher-PCs | Select-Object -Unique)
+    if (-not $pcs.Count) { return }
+    Write-Host "Tempo estimado: cerca de $([math]::Max(1, [math]::Ceiling($pcs.Count * 10 / 60))) minuto(s) para $($pcs.Count) PC(s)."
+    $credencial = $null
+    if (Confirmar 'Usar outra conta (admin dos PCs) em vez da sua?') {
+        $credencial = Get-Credential -Message 'Conta com acesso de administrador nos PCs (ex.: EMPRESA\admin)'
+        if (-not $credencial) { return }
+    }
+    if (-not (Confirmar 'Coletar agora?')) { return }
+    $linhas = New-Object System.Collections.Generic.List[object]
+    $n = 0
+    foreach ($pc in $pcs) {
+        $n++
+        Barra-Progresso $n $pcs.Count "Coletando $pc..."
+        $linhas.Add((Inventariar-PC $pc $credencial))
+    }
+    Limpar-Linha
+    $pasta = Join-Path $PastaTI 'Gestao'
+    New-Item -ItemType Directory -Path $pasta -Force -ErrorAction SilentlyContinue | Out-Null
+    $base = Join-Path $pasta ('Inventario_{0:yyyy-MM-dd_HHmm}' -f (Get-Date))
+    # CSV com ";" abre direto em colunas no Excel em português.
+    # Valores vindos dos PCs começando com = + - @ virariam fórmula no Excel: prefixa com '.
+    $linhas | ForEach-Object {
+        $l = [ordered]@{}
+        foreach ($prop in $_.PSObject.Properties) { $v = "$($prop.Value)"; $l[$prop.Name] = if ($v -match '^[=+\-@\t\r]') { "'" + $v } else { $v } }
+        [pscustomobject]$l
+    } | Export-Csv -LiteralPath "$base.csv" -NoTypeInformation -Delimiter ';' -Encoding UTF8
+    Salvar-RelatorioHtml $linhas "$base.html"
+    $ok = @($linhas | Where-Object Situacao -eq 'OK')
+    $fora = @($linhas | Where-Object Situacao -ne 'OK')
+    $comProblema = @($ok | Where-Object Problemas)
+    Write-Host ''
+    Write-Host ("{0} PC(s): {1} coletado(s), {2} sem acesso/desligado(s), {3} com algum problema." -f $linhas.Count, $ok.Count, $fora.Count, $comProblema.Count)
+    foreach ($l in $comProblema | Select-Object -First 15) { Write-Host ("  [!]  {0}: {1}" -f $l.PC, $l.Problemas) -ForegroundColor Yellow }
+    foreach ($l in $fora | Select-Object -First 10) { Write-Host ("  [X]  {0}: {1}" -f $l.PC, $l.Problemas) -ForegroundColor DarkGray }
+    Ok "Relatório salvo: $base.html (e .csv para o Excel)"
+    Start-Process "$base.html"
+    Escrever-Log "Inventário de rede: $($linhas.Count) PC(s), $($comProblema.Count) com problema"
 }
 
 # ---------- Microsoft 365 ----------
@@ -2894,6 +3703,8 @@ function Checkup-Completo {
         @('Diagnóstico de lentidão', ${function:Diagnostico-Lentidao}),
         @('Saúde do disco', ${function:Saude-Disco}),
         @('Eventos críticos', ${function:Eventos-Criticos}),
+        @('Telas azuis', ${function:Analise-TelaAzul}),
+        @('Perfis de usuário', ${function:Perfis-Usuario}),
         @('Dispositivos com erro', ${function:Dispositivos-ComErro}),
         @('Drivers desconhecidos', ${function:Drivers-Desconhecidos}),
         @('BitLocker', ${function:Status-BitLocker}),
@@ -2966,6 +3777,7 @@ $grupos = [ordered]@{
         @('Diagnóstico de lentidão (por que o PC está lento?)', ${function:Diagnostico-Lentidao}, 'cerca de 30 segundos'),
         @('Câmera, microfone e som (reuniões)', ${function:Audio-Camera}, 'menos de 10 segundos'),
         @('Saúde da bateria (notebook)', ${function:Saude-Bateria}, 'menos de 10 segundos'),
+        @('Análise de tela azul (descobre o driver culpado)', ${function:Analise-TelaAzul}, 'menos de 30 segundos; a análise do driver leva de 1 a 5 minutos'),
         @('Check-up completo (relatório para o chamado)', ${function:Checkup-Completo}, '1 a 2 minutos')
     )
     'DRIVERS E ATUALIZAÇÕES' = @(
@@ -2992,9 +3804,14 @@ $grupos = [ordered]@{
         @('Desligar/ligar Defender e Firewall', ${function:Defender-Firewall}, 'menos de 1 minuto'),
         @('Situação do BitLocker (chave de recuperação)', ${function:Status-BitLocker}, 'menos de 30 segundos')
     )
+    'USUÁRIOS E PERFIS' = @(
+        @('Perfis de usuário (temporário, corrompido, apagar antigos)', ${function:Perfis-Usuario}, 'menos de 30 segundos para listar; recriar perfil leva de 1 a 2 minutos'),
+        @('Contas locais e administradores (senha, desbloquear, admin)', ${function:Contas-Locais}, 'menos de 30 segundos')
+    )
     'TI' = @(
         @('Ferramenta de emergência (para quando o Windows não inicia)', ${function:Ferramenta-Emergencia}, 'imediato'),
         @('Abrir a Assistência Rápida (acesso remoto)', ${function:Abrir-AssistenciaRapida}, 'menos de 1 minuto', $true),
+        @('Inventário de vários PCs da rede (relatório)', ${function:Inventario-Rede}, 'cerca de 10 segundos por PC'),
         @('Ver registro de ações deste PC', ${function:Ver-Log}, 'imediato')
     )
 }

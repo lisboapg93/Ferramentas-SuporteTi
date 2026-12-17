@@ -1,4 +1,4 @@
-# Painel de Suporte TI — v3.2.0
+# Painel de Suporte TI — v3.3.0
 
 Menu em PowerShell com as rotinas de suporte mais comuns em PCs Windows 10/11. Tudo o que é feito fica registrado em log.
 
@@ -26,7 +26,12 @@ $SharePointEmpresa = 'suaempresa.sharepoint.com'
 | Wi-Fi fraco ou caindo | Diagnóstico de Wi-Fi → Atualizar drivers |
 | Impressora não imprime | Limpar fila de impressão → Listar impressoras |
 | Windows com erros ou travando | Eventos críticos → SFC → DISM → SFC de novo |
-| Tela azul ou desliga sozinho | Eventos críticos → Saúde do disco → Dispositivos com erro |
+| Tela azul | Análise de tela azul (aponta o driver culpado) → Saúde do disco → Dispositivos com erro |
+| Desliga ou reinicia sozinho, sem tela azul | Eventos críticos → Saúde da bateria |
+| "Você entrou com um perfil temporário" | Perfis de usuário → Corrigir perfil temporário |
+| Menu Iniciar, pesquisa ou área de trabalho quebrados só para uma pessoa | Perfis de usuário → Recriar perfil → Copiar dados do perfil antigo |
+| Esqueceu a senha da conta local, conta bloqueada, precisa ser admin | Contas locais e administradores |
+| Saber a situação de todos os PCs da empresa | Inventário de vários PCs da rede |
 | Aparelho sem funcionar após formatar | Drivers desconhecidos → Atualizar drivers |
 | Office/Teams pede senha ou entra com conta errada | Login do Office/Teams travado → Vínculo com a Microsoft |
 | Outlook com pastas vazias, lento ou travando | Reparar Office e Outlook (modo de segurança → recriar cache → reparo rápido) |
@@ -45,12 +50,13 @@ $SharePointEmpresa = 'suaempresa.sharepoint.com'
 | Manutenção | Limpezas, maiores pastas do disco, SFC, DISM, chkdsk, saúde do disco, corrigir registro, ponto de restauração, serviços travados, programas de inicialização, data e hora |
 | Rede | Reset de rede, informações, teste de conexão (roteador, internet, Microsoft 365, Teams), **Wi-Fi**, limpar DNS |
 | Impressão | Destravar a fila e listar impressoras |
-| Diagnóstico | Informações e ficha do PC, processos, eventos críticos, **lentidão**, câmera/microfone/som, bateria e **check-up completo** |
+| Diagnóstico | Informações e ficha do PC, processos, eventos críticos, **lentidão**, câmera/microfone/som, bateria, **tela azul** e **check-up completo** |
 | Drivers e atualizações | Dispositivos com erro, **drivers desconhecidos**, atualizar, backup e restauração, Windows Update, programas (winget) |
 | Dados do usuário | Backup e restauração de pastas, favoritos, assinaturas, Wi-Fi e impressoras |
 | Microsoft 365 | Vínculo com Entra ID, sincronizar Intune, cache do Teams, **login travado**, **reparar Office/Outlook** |
 | Segurança | Defender e Firewall, **BitLocker** |
-| TI | Assistência Rápida, registro de ações |
+| Usuários e perfis | **Perfis** (temporário, corrompido, apagar antigos) e **contas locais** (senha, desbloquear, administradores) |
+| TI | Ferramenta de emergência, Assistência Rápida, **inventário de vários PCs**, registro de ações |
 
 Tarefas longas mostram uma barra com o tempo restante aproximado: `[██████░░░░] 3/6 ~1 min  Testando Teams...`
 
@@ -65,6 +71,10 @@ Tarefas longas mostram uma barra com o tempo restante aproximado: `[████
 - **Bateria:** capacidade atual comparada à de fábrica, ciclos de carga e relatório da bateria do Windows.
 - **Check-up completo:** roda todos os diagnósticos sem alterar nada e gera um `.txt` para anexar ao chamado (1 a 2 min).
 - **Drivers desconhecidos:** identifica, sem internet, o tipo e o fabricante prováveis de cada aparelho sem driver e pesquisa o ID no navegador.
+- **Tela azul:** lista as telas azuis dos últimos 90 dias com a causa provável de cada código. Com o depurador da Microsoft (o painel instala se precisar), aponta o **driver culpado**, o fabricante e a versão. Copia os relatórios `.dmp` num `.zip` para o chamado.
+- **Perfis de usuário:** mostra perfis temporários e corrompidos; corrige o "perfil temporário" pelo registro (com backup), recria um perfil corrompido **sem perder arquivos** (a pasta antiga é renomeada) e depois copia Área de Trabalho, Documentos, favoritos e assinaturas para o perfil novo. Apaga perfis sem uso há mais de 90 dias (pede para digitar APAGAR).
+- **Contas locais:** ativa/desativa, redefine senha, desbloqueia e põe ou tira do grupo Administradores (aceita contas do domínio e do Entra ID). Nunca tira o próprio admin nem o último administrador.
+- **Inventário de vários PCs:** a partir de uma lista digitada, de um `computadores.txt` ou do domínio, coleta pela rede (sem alterar nada) usuário, Windows, disco livre, memória, modelo e série, última atualização, BitLocker, Defender e reinício pendente. Gera um relatório `.html` (PCs com problema em amarelo) e um `.csv` para o Excel em `C:\ProgramData\PainelTI\Gestao`. Precisa de conta admin nos PCs e acesso remoto (WinRM ou WMI) liberado.
 - **BitLocker:** mostra se o disco está criptografado e se a chave de recuperação está no Entra ID. Permite ver a chave, enviá-la ao Entra ID e suspender a proteção para atualizar a BIOS.
 
 Exemplo do diagnóstico de lentidão:
