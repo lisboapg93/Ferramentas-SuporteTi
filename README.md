@@ -28,8 +28,8 @@ Log, fichas e backups ficam em `C:\ProgramData\PainelTI\`.
 
 ## Drivers: backup e restauração após formatar
 
-1. **Antes de formatar** (opção 19): escolha o pendrive/HD externo da lista ou **P** para escolher qualquer pasta na janela do Windows. O backup vai para uma pasta `Drivers_<PC>_<data>`.
-2. **Depois de formatar** (opção 32): copie o painel, conecte o pendrive/HD e escolha o backup na lista. Para pegar outra pasta, use **P** (janela do Windows) ou digite o caminho.
+1. **Antes de formatar** (opção 25): escolha o pendrive/HD externo da lista ou **P** para escolher qualquer pasta na janela do Windows. O backup vai para uma pasta `Drivers_<PC>_<data>`.
+2. **Depois de formatar** (opção 26): copie o painel, conecte o pendrive/HD e escolha o backup na lista. Para pegar outra pasta, use **P** (janela do Windows) ou digite o caminho.
 
 A lista mostra os backups em `C:\ProgramData\PainelTI`, em `X:\PainelTI` e na raiz de cada disco, além dos salvos em outras pastas: estes ficam anotados em `X:\PainelTI\backups.txt` no próprio disco, sem a letra da unidade, e continuam aparecendo mesmo que o pendrive mude de letra. Pela opção **P** dá para escolher a pasta acima do backup (ex.: `E:\Backups`): o painel procura os `Drivers_*` até 3 níveis abaixo.
 

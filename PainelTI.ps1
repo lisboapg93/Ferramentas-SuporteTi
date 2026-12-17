@@ -1340,50 +1340,65 @@ function Ver-Log {
 
 # ---------- Menu ----------
 
-$opcoes = [ordered]@{
-    '1'  = @('Limpeza de arquivos temporários', ${function:Limpar-Temporarios})
-    '2'  = @('Limpeza de disco avançada', ${function:Limpeza-Avancada})
-    '3'  = @('Verificar e reparar arquivos do Windows (SFC)', ${function:Reparar-ArquivosWindows})
-    '4'  = @('Reparar a imagem do Windows (DISM)', ${function:Reparar-ImagemWindows})
-    '5'  = @('Verificar o disco C:', ${function:Verificar-Disco})
-    '6'  = @('Saúde do disco (HD/SSD)', ${function:Saude-Disco})
-    '7'  = @('Reset de rede (IP, Winsock e DNS)', ${function:Reset-Rede})
-    '8'  = @('Informações de rede', ${function:Info-Rede})
-    '9'  = @('Testes de conectividade', ${function:Testar-Conexao})
-    '10' = @('Limpar cache de DNS', ${function:Limpar-DNS})
-    '11' = @('Abrir Conexões de Rede', ${function:Abrir-ConexoesRede})
-    '12' = @('Limpar fila de impressão travada', ${function:Limpar-FilaImpressao})
-    '13' = @('Listar impressoras', ${function:Listar-Impressoras})
-    '14' = @('Informações do sistema', ${function:Info-Sistema})
-    '15' = @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador})
-    '16' = @('Monitor de recursos e processos', ${function:Monitor-Recursos})
-    '17' = @('Dispositivos com erro', ${function:Dispositivos-ComErro})
-    '18' = @('Atualizar drivers (Windows Update)', ${function:Atualizar-Drivers})
-    '19' = @('Backup dos drivers', ${function:Backup-Drivers})
-    '20' = @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows})
-    '21' = @('Vínculo com a Microsoft (Entra/Intune)', ${function:Status-Microsoft365})
-    '22' = @('Sincronizar com o Intune', ${function:Sincronizar-Intune})
-    '23' = @('Limpar cache do Teams', ${function:Limpar-CacheTeams})
-    '24' = @('Ver registro de ações deste PC', ${function:Ver-Log})
-    '25' = @('Corrigir registro do Windows (entradas quebradas)', ${function:Corrigir-Registro})
-    '26' = @('Desligar/ligar Defender e Firewall', ${function:Defender-Firewall})
-    '27' = @('Criar ponto de restauração', ${function:Criar-PontoRestauracao})
-    '28' = @('Reiniciar serviços travados (impressão, Update, pesquisa)', ${function:Reiniciar-Servicos})
-    '29' = @('Programas que abrem com o Windows', ${function:Programas-Inicializacao})
-    '30' = @('Eventos críticos recentes (tela azul, desligamentos...)', ${function:Eventos-Criticos})
-    '31' = @('Sincronizar data e hora', ${function:Sincronizar-Horario})
-    '32' = @('Restaurar drivers de um backup (após formatar)', ${function:Restaurar-Drivers})
+# Cada grupo lista suas opções na ordem em que aparecem. A numeração é gerada sozinha,
+# em sequência (1, 2, 3...), então dá para incluir ou mover opções sem renumerar à mão.
+# Grupo com uma opção só precisa da vírgula na frente: @(, @('...', ...)).
+$grupos = [ordered]@{
+    'MANUTENÇÃO DO SISTEMA' = @(
+        @('Limpeza de arquivos temporários', ${function:Limpar-Temporarios}),
+        @('Limpeza de disco avançada', ${function:Limpeza-Avancada}),
+        @('Verificar e reparar arquivos do Windows (SFC)', ${function:Reparar-ArquivosWindows}),
+        @('Reparar a imagem do Windows (DISM)', ${function:Reparar-ImagemWindows}),
+        @('Verificar o disco C:', ${function:Verificar-Disco}),
+        @('Saúde do disco (HD/SSD)', ${function:Saude-Disco}),
+        @('Corrigir registro do Windows (entradas quebradas)', ${function:Corrigir-Registro}),
+        @('Criar ponto de restauração', ${function:Criar-PontoRestauracao}),
+        @('Reiniciar serviços travados (impressão, Update, pesquisa)', ${function:Reiniciar-Servicos}),
+        @('Programas que abrem com o Windows', ${function:Programas-Inicializacao}),
+        @('Sincronizar data e hora', ${function:Sincronizar-Horario})
+    )
+    'REDE E INTERNET' = @(
+        @('Reset de rede (IP, Winsock e DNS)', ${function:Reset-Rede}),
+        @('Informações de rede', ${function:Info-Rede}),
+        @('Testes de conectividade', ${function:Testar-Conexao}),
+        @('Limpar cache de DNS', ${function:Limpar-DNS}),
+        @('Abrir Conexões de Rede', ${function:Abrir-ConexoesRede})
+    )
+    'IMPRESSÃO' = @(
+        @('Limpar fila de impressão travada', ${function:Limpar-FilaImpressao}),
+        @('Listar impressoras', ${function:Listar-Impressoras})
+    )
+    'DIAGNÓSTICO' = @(
+        @('Informações do sistema', ${function:Info-Sistema}),
+        @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador}),
+        @('Monitor de recursos e processos', ${function:Monitor-Recursos}),
+        @('Eventos críticos recentes (tela azul, desligamentos...)', ${function:Eventos-Criticos})
+    )
+    'DRIVERS E ATUALIZAÇÕES' = @(
+        @('Dispositivos com erro', ${function:Dispositivos-ComErro}),
+        @('Atualizar drivers (Windows Update)', ${function:Atualizar-Drivers}),
+        @('Backup dos drivers', ${function:Backup-Drivers}),
+        @('Restaurar drivers de um backup (após formatar)', ${function:Restaurar-Drivers}),
+        @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows})
+    )
+    'MICROSOFT 365' = @(
+        @('Vínculo com a Microsoft (Entra/Intune)', ${function:Status-Microsoft365}),
+        @('Sincronizar com o Intune', ${function:Sincronizar-Intune}),
+        @('Limpar cache do Teams', ${function:Limpar-CacheTeams})
+    )
+    'SEGURANÇA' = @(, @('Desligar/ligar Defender e Firewall', ${function:Defender-Firewall}))
+    'TI'        = @(, @('Ver registro de ações deste PC', ${function:Ver-Log}))
 }
 
-$grupos = [ordered]@{
-    'MANUTENÇÃO DO SISTEMA' = '1', '2', '3', '4', '5', '6', '25', '27', '28', '29', '31'
-    'REDE E INTERNET'       = '7', '8', '9', '10', '11'
-    'IMPRESSÃO'             = '12', '13'
-    'DIAGNÓSTICO'           = '14', '15', '16', '30'
-    'DRIVERS E ATUALIZAÇÕES' = '17', '18', '19', '32', '20'
-    'MICROSOFT 365'         = '21', '22', '23'
-    'SEGURANÇA'             = , '26'
-    'TI'                    = , '24'
+# Numera em sequência: $opcoes['n'] = @(texto, função); $numeros['GRUPO'] = números do grupo.
+$opcoes = [ordered]@{}
+$numeros = [ordered]@{}
+foreach ($g in $grupos.Keys) {
+    $numeros[$g] = foreach ($item in $grupos[$g]) {
+        $n = [string]($opcoes.Count + 1)
+        $opcoes[$n] = $item
+        $n
+    }
 }
 
 function Mostrar-Menu {
@@ -1396,7 +1411,7 @@ function Mostrar-Menu {
     foreach ($g in $grupos.Keys) {
         Write-Host ''
         Write-Host "--- $g ---" -ForegroundColor DarkCyan
-        foreach ($n in $grupos[$g]) { Write-Host (' [{0,2}] {1}' -f $n, $opcoes[$n][0]) }
+        foreach ($n in $numeros[$g]) { Write-Host (' [{0,2}] {1}' -f $n, $opcoes[$n][0]) }
     }
     Write-Host ''
     Write-Host ' [ 0] Sair'
