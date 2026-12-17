@@ -996,6 +996,142 @@ function Dispositivos-ComErro {
     Escrever-Log 'Verificou dispositivos com erro'
 }
 
+# ---------- Drivers desconhecidos ----------
+# Tabelas para "adivinhar" o aparelho pelo ID de hardware, sem internet.
+# PCI\VEN_xxxx / USB\VID_xxxx = fabricante; PCI\CC_xxyy = tipo; ACPI\XXXX = componente da placa-mãe.
+$FabricantesPci = @{
+    '8086' = 'Intel'; '8087' = 'Intel'; '10DE' = 'NVIDIA'; '1002' = 'AMD'; '1022' = 'AMD'
+    '10EC' = 'Realtek'; '0BDA' = 'Realtek'; '14E4' = 'Broadcom'; '0A5C' = 'Broadcom'
+    '168C' = 'Qualcomm Atheros'; '1969' = 'Qualcomm Atheros (Killer)'; '17CB' = 'Qualcomm'; '0CF3' = 'Qualcomm Atheros'
+    '14C3' = 'MediaTek'; '0E8D' = 'MediaTek'; '1B21' = 'ASMedia'; '1217' = 'O2 Micro'; '1180' = 'Ricoh'
+    '144D' = 'Samsung'; '04E8' = 'Samsung'; '15B7' = 'SanDisk/WD'; '1C5C' = 'SK hynix'; '1E0F' = 'KIOXIA'
+    '126F' = 'Silicon Motion'; '1179' = 'Toshiba'; '1106' = 'VIA'; '1912' = 'Renesas'; '104C' = 'Texas Instruments'
+    '13D3' = 'IMC Networks/AzureWave'; '04CA' = 'Lite-On'; '0489' = 'Foxconn'; '138A' = 'Synaptics/Validity (leitor biométrico)'
+    '06CB' = 'Synaptics'; '27C6' = 'Goodix (leitor biométrico)'; '1C7A' = 'EgisTec (leitor biométrico)'; '04F3' = 'ELAN'
+    '046D' = 'Logitech'; '045E' = 'Microsoft'; '04F2' = 'Chicony (webcam)'; '5986' = 'Bison (webcam)'; '0C45' = 'Microdia (webcam)'
+    '1BCF' = 'Sunplus (webcam)'; '174F' = 'Syntek (webcam)'; '30C9' = 'Luxvisions (webcam)'; '0408' = 'Quanta (webcam)'
+    '03F0' = 'HP'; '04A9' = 'Canon'; '04B8' = 'Epson'; '04F9' = 'Brother'; '0924' = 'Xerox'; '043D' = 'Lexmark'
+    '0B05' = 'ASUS'; '1043' = 'ASUS'; '17AA' = 'Lenovo'; '1028' = 'Dell'; '413C' = 'Dell'; '103C' = 'HP'; '1025' = 'Acer'
+    '10B5' = 'PLX'; '1B4B' = 'Marvell'; '11AB' = 'Marvell'; '1D6B' = 'Linux Foundation'; '2109' = 'VIA Labs (hub USB)'; '05E3' = 'Genesys Logic (hub/leitor de cartão)'
+}
+$TiposPci = @{
+    '0100' = 'controlador SCSI'; '0104' = 'controlador RAID'; '0106' = 'controlador SATA/AHCI'; '0108' = 'controlador NVMe (SSD)'
+    '0200' = 'placa de rede cabeada (Ethernet)'; '0280' = 'placa de rede sem fio (Wi-Fi)'; '0300' = 'placa de vídeo'; '0302' = 'placa de vídeo 3D'
+    '0380' = 'placa de vídeo'; '0401' = 'áudio'; '0403' = 'áudio HD (som)'; '0480' = 'multimídia/câmera'
+    '0500' = 'controlador de memória'; '0580' = 'controlador de memória'; '0600' = 'ponte do chipset'; '0604' = 'ponte PCI do chipset'
+    '0700' = 'porta serial'; '0780' = 'comunicação (Intel Management Engine / MEI)'; '0805' = 'leitor de cartão SD'
+    '0880' = 'periférico do chipset'; '0C03' = 'controlador USB'; '0C05' = 'controlador SMBus do chipset'; '0C80' = 'controlador serial do chipset'
+    '0D11' = 'Bluetooth'; '1180' = 'processamento de sinais (controle térmico/sensores do chipset)'; '1300' = 'instrumentação'
+}
+$TiposUsb = @{
+    '01' = 'áudio USB'; '02' = 'modem/rede USB'; '03' = 'teclado/mouse/controle (HID)'; '06' = 'câmera/scanner'
+    '07' = 'impressora'; '08' = 'pendrive/HD externo'; '09' = 'hub USB'; '0A' = 'modem/celular'; '0B' = 'leitor de smart card'
+    '0E' = 'webcam'; 'E0' = 'Bluetooth/adaptador sem fio'; 'EF' = 'dispositivo composto'; 'FF' = 'específico do fabricante'
+}
+$ComponentesAcpi = @{
+    'INT33A1' = 'Intel Power Engine Plug-in (chipset)'; 'INT3400' = 'Intel Dynamic Platform and Thermal Framework (DPTF)'
+    'INT3403' = 'Intel DPTF (sensor térmico)'; 'INT33D5' = 'Intel Virtual Buttons (botões do notebook)'; 'INT33D6' = 'Intel Virtual Buttons'
+    'INT3472' = 'Intel controle da câmera (IPU)'; 'INT0E0C' = 'Intel HID Event Filter (teclas de função)'; 'INT33A0' = 'Intel Smart Connect'
+    'INT3F0D' = 'Intel watchdog do chipset'; 'INT34BB' = 'Intel controlador de GPIO (Serial IO)'; 'INTC1051' = 'Intel HID Event Filter (teclas de função)'
+    'SMO8800' = 'Dell sensor de queda (proteção do HD)'; 'SMO8810' = 'Dell sensor de queda (proteção do HD)'
+    'HPQ6001' = 'HP botão do Wi-Fi (Wireless Button)'; 'HPQ6007' = 'HP botão do Wi-Fi (Wireless Button)'; 'HPQ0004' = 'HP sensor de queda (3D DriveGuard)'
+    'ATK0100' = 'ASUS ATK (teclas de atalho)'; 'ATK4001' = 'ASUS controle do teclado/ventoinha'; 'ASUS2018' = 'ASUS teclas de atalho'
+    'IBM0068' = 'Lenovo teclas de atalho/energia'; 'LEN0068' = 'Lenovo teclas de atalho/energia'; 'LEN0078' = 'Lenovo controle de energia'
+    'MSFT0101' = 'chip de segurança TPM'; 'PNP0C14' = 'interface WMI do fabricante (teclas/energia do notebook)'
+    'ACPI000E' = 'relógio de ativação (Time and Alarm)'; 'ACPI0010' = 'processador'; 'AMDI0010' = 'AMD controlador I2C'
+    'AMDI0030' = 'AMD controlador de GPIO'; 'AMDI0052' = 'AMD controle de energia'; 'NVDA0820' = 'NVIDIA controle de energia (Optimus)'
+}
+$PrefixosAcpi = @{
+    'INT' = 'componente Intel do chipset'; 'AMDI' = 'componente AMD do chipset'; 'ELAN' = 'touchpad/tela touch ELAN'
+    'SYNA' = 'touchpad Synaptics'; 'MSFT' = 'componente Microsoft'; 'HPQ' = 'componente HP'; 'DELL' = 'componente Dell'
+    'LEN' = 'componente Lenovo'; 'ASUS' = 'componente ASUS'; 'ATK' = 'componente ASUS'; 'SMO' = 'sensor (acelerômetro)'
+    'ALPS' = 'touchpad ALPS'; 'GXTP' = 'tela touch Goodix'; 'WCOM' = 'caneta/tela Wacom'; 'BOSC' = 'sensor Bosch (acelerômetro)'
+}
+
+# Fabricante, tipo e dica prováveis a partir dos IDs de hardware e compatíveis.
+function Identificar-Dispositivo($ids) {
+    $fab = $null; $tipo = $null
+    foreach ($id in $ids) {
+        if (-not $fab -and $id -match '(?:VEN|VID)_([0-9A-F]{4})') { $fab = $FabricantesPci[$Matches[1].ToUpper()]; if (-not $fab) { $fab = "código $($Matches[1].ToUpper())" } }
+        if (-not $tipo) {
+            if ($id -match '^PCI\\CC_([0-9A-F]{4})') { $tipo = $TiposPci[$Matches[1].ToUpper()] }
+            elseif ($id -match '^USB\\Class_([0-9A-F]{2})') { $tipo = $TiposUsb[$Matches[1].ToUpper()] }
+            elseif ($id -match '^HDAUDIO\\FUNC_01') { $tipo = 'som (áudio HD)' }
+            elseif ($id -match '^HDAUDIO\\FUNC_02') { $tipo = 'modem no chip de som' }
+            elseif ($id -match '^INTELAUDIO\\') { $tipo = 'som Intel (Smart Sound)' }
+            elseif ($id -match '^BTH') { $tipo = 'aparelho Bluetooth' }
+            elseif ($id -match '^HID\\') { $tipo = 'teclado/mouse/touchpad/sensor (HID)' }
+            elseif ($id -match '^(?:ACPI|\*)\\?([A-Z0-9]{4,8})') {
+                $cod = $Matches[1].ToUpper()
+                $tipo = $ComponentesAcpi[$cod]
+                if (-not $tipo) { foreach ($p in $PrefixosAcpi.Keys) { if ($cod.StartsWith($p)) { $tipo = $PrefixosAcpi[$p]; break } } }
+            }
+        }
+    }
+    $dica = if ($tipo -match 'chipset|Management Engine|SMBus|Serial IO|GPIO|térmico|energia|botões|teclas|sensor|WMI|TPM') {
+        'Driver do chipset/utilitários do fabricante do PC (site de suporte do modelo).'
+    } elseif ($tipo -match 'vídeo') { 'Driver de vídeo do fabricante (Intel/NVIDIA/AMD) ou do site do PC.' }
+    elseif ($tipo -match 'rede|Wi-Fi|Bluetooth') { 'Driver de rede/Wi-Fi/Bluetooth; sem internet, baixe em outro PC e traga no pendrive.' }
+    elseif ($tipo -match 'som|áudio') { 'Driver de áudio (ex.: Realtek) do site do fabricante do PC.' }
+    else { 'Tente o Windows Update ou pesquise o ID de hardware.' }
+    [pscustomobject]@{ Fabricante = $(if ($fab) { $fab } else { 'não identificado' }); Tipo = $(if ($tipo) { $tipo } else { 'não identificado' }); Dica = $dica }
+}
+
+function Drivers-Desconhecidos {
+    Titulo 'Dispositivos sem driver (desconhecidos)'
+    Iniciar-Etapas 1
+    Etapa 'Procurando dispositivos sem driver...'
+    # 28 = driver não instalado; 1 = não configurado; 18 = reinstalar driver; sem classe = "Dispositivo desconhecido".
+    $sem = @(Get-CimInstance Win32_PnPEntity | Where-Object {
+        $_.Present -ne $false -and ($_.ConfigManagerErrorCode -in 1, 18, 28 -or -not $_.PNPClass)
+    })
+    Limpar-Linha
+    if (-not $sem.Count) {
+        Ok 'Nenhum dispositivo sem driver. Tudo identificado.'
+        Escrever-Log 'Drivers desconhecidos: nenhum'
+        return
+    }
+
+    $linhas = @(); $lista = @(); $n = 0
+    foreach ($d in $sem) {
+        $n++
+        $ids = @($d.HardwareID) + @($d.CompatibleID) | Where-Object { $_ }
+        $p = Identificar-Dispositivo $ids
+        $principal = if ($d.HardwareID) { @($d.HardwareID)[0] } else { $d.DeviceID }
+        $lista += [pscustomobject]@{ Id = $principal }
+        $linhas += ('{0}. {1}' -f $n, $(if ($d.Name) { $d.Name } else { 'Dispositivo desconhecido' }))
+        $linhas += "   Provável:   $($p.Tipo) - $($p.Fabricante)"
+        $linhas += "   ID:         $principal"
+        $linhas += "   O que fazer: $($p.Dica)"
+        $linhas += ''
+    }
+    Aviso "$($sem.Count) dispositivo(s) sem driver:"
+    Write-Host ''
+    $linhas | ForEach-Object { Write-Host $_ }
+    Write-Host '"código XXXX" = fabricante fora da lista do painel: pesquise o ID para descobrir.'
+    Escrever-Log "Drivers desconhecidos: $($sem.Count) encontrado(s)"
+
+    while ($true) {
+        Write-Host ''
+        Write-Host '  Número = pesquisar o ID na internet   S = salvar em .txt   W = procurar no Windows Update   Enter = voltar'
+        $r = (Read-Host 'Escolha').Trim()
+        if (-not $r) { return }
+        if ($r -match '^\d+$' -and [int]$r -ge 1 -and [int]$r -le $lista.Count) {
+            # Só o ID de hardware vai na busca (ex.: PCI\VEN_8086&DEV_A0E8), nada do PC ou do usuário.
+            $id = ($lista[[int]$r - 1].Id -split '&REV_|&SUBSYS_')[0]
+            Start-Process ('https://www.google.com/search?q=' + [uri]::EscapeDataString("`"$id`" driver"))
+            Ok "Pesquisa aberta no navegador: $id"
+        } elseif ($r -match '^[sS]$') {
+            $arquivo = Join-Path $PastaTI ('DriversDesconhecidos_{0}_{1:yyyy-MM-dd}.txt' -f $env:COMPUTERNAME, (Get-Date))
+            $cab = @('DISPOSITIVOS SEM DRIVER', ('PC {0} - {1:dd/MM/yyyy HH:mm}' -f $env:COMPUTERNAME, (Get-Date)), '')
+            ($cab + $linhas) | Set-Content -Path $arquivo -Encoding UTF8
+            ($cab + $linhas) -join "`r`n" | Set-Clipboard -ErrorAction SilentlyContinue
+            Ok "Lista salva em $arquivo (e copiada para a área de transferência)."
+        } elseif ($r -match '^[wW]$') { Atualizar-Drivers; return }
+        else { Aviso 'Opção inválida.' }
+    }
+}
+
 function Atualizar-Drivers {
     Titulo 'Atualizar drivers pelo Windows Update'
     Aviso 'A busca pode levar alguns minutos.'
@@ -1376,6 +1512,7 @@ $grupos = [ordered]@{
     )
     'DRIVERS E ATUALIZAÇÕES' = @(
         @('Dispositivos com erro', ${function:Dispositivos-ComErro}),
+        @('Drivers desconhecidos (identificar o aparelho)', ${function:Drivers-Desconhecidos}),
         @('Atualizar drivers (Windows Update)', ${function:Atualizar-Drivers}),
         @('Backup dos drivers', ${function:Backup-Drivers}),
         @('Restaurar drivers de um backup (após formatar)', ${function:Restaurar-Drivers}),
