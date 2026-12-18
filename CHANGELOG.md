@@ -2,6 +2,14 @@
 
 Todas as mudanças do painel. Segue o [versionamento semântico](https://semver.org/lang/pt-BR/): `MAIOR.MENOR.CORREÇÃO`.
 
+## [3.3.1] - 2026-12-18
+
+### Corrigido
+- **Alerta falso de "Defender e/ou Firewall desligados"** em PC com outro antivírus (Kaspersky, ESET...). O painel agora consulta a Central de Segurança do Windows, mostra o nome do antivírus ativo e só alerta se nada estiver protegendo o PC.
+- **Desligar/ligar Defender e Firewall:** não tenta mais mexer no que é controlado por outro antivírus ou firewall.
+- **Religação automática em 60 min:** só é agendada se algo foi mesmo desligado, e religa só o que o painel desligou.
+- **Inventário de vários PCs:** mostra o nome do antivírus de terceiros em vez de marcar "Defender desligado".
+
 ## [3.3.0] - 2026-12-17
 
 ### Adicionado

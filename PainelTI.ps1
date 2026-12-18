@@ -22,7 +22,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 #   CORREÇÃO (3.1.1): só correção de bug.  MENOR (3.2.0): opção nova ou melhoria.  MAIOR (4.0.0): mudança que quebra
 #   o uso anterior (ex.: formato de backup incompatível). Registre cada versão no CHANGELOG.md.
 #   Mantenha a VERSAO do "Recuperar Windows.cmd" igual a esta.
-$VersaoPainel = '3.3.0'
+$VersaoPainel = '3.3.1'
 
 # Ajuste aqui o endereço do SharePoint da sua empresa (usado no teste de conexão).
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
@@ -3370,14 +3370,22 @@ function Inventariar-PC([string]$pc, $credencial) {
         $r.BitLocker = switch ("$($bl.ProtectionStatus)") { '1' { 'ligado' } '0' { 'desligado' } default { 'não informado' } }
         if ($r.BitLocker -eq 'desligado') { $problemas += 'BitLocker desligado' }
         $mp = Get-CimInstance -CimSession $sessao -Namespace 'root\Microsoft\Windows\Defender' -ClassName MSFT_MpComputerStatus -ErrorAction SilentlyContinue
-        if ($mp -and "$($mp.AMRunningMode)" -match 'Passive|EDR|SxS') {
+        $avs = @(Protecao-Terceiros 'AntiVirusProduct' $sessao)
+        $avAtivo = @($avs | Where-Object Ativo)
+        if ($avAtivo.Count) {
+            $r.Defender = "outro antivírus: $(($avAtivo.Nome | Select-Object -Unique) -join ', ')"
+            if (@($avAtivo | Where-Object { -not $_.Desatualizado }).Count -eq 0) { $problemas += 'antivírus desatualizado' }
+        } elseif ($mp -and -not $avs.Count -and "$($mp.AMRunningMode)" -match 'Passive|EDR|SxS') {
             # Outro antivírus instalado: o Defender fica passivo de propósito.
             $r.Defender = "outro antivírus (Defender $($mp.AMRunningMode))"
         } elseif ($mp) {
             $r.Defender = if ($mp.RealTimeProtectionEnabled) { 'ligado' } else { 'DESLIGADO' }
             if (-not $mp.RealTimeProtectionEnabled) { $problemas += 'Defender desligado' }
             if ($mp.AntivirusSignatureLastUpdated -and $mp.AntivirusSignatureLastUpdated -lt (Get-Date).AddDays(-7)) { $problemas += 'antivírus desatualizado' }
-        } else { $r.Defender = 'outro antivírus ou não informado' }
+        } elseif ($avs.Count) {
+            $r.Defender = "$(($avs.Nome | Select-Object -Unique) -join ', ') desligado ou vencido"
+            $problemas += 'sem antivírus ativo'
+        } else { $r.Defender = 'não informado' }
         # Reinício pendente: chave RebootRequired do Windows Update, lida pelo registro remoto (StdRegProv).
         $chaves = Invoke-CimMethod -CimSession $sessao -Namespace root\default -ClassName StdRegProv -MethodName EnumKey -Arguments @{
             hDefKey = [uint32]2147483650; sSubKeyName = 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update' } -ErrorAction SilentlyContinue
@@ -3518,6 +3526,39 @@ function Limpar-CacheTeams {
     Escrever-Log "Limpou o cache do Teams de $($usuario.Nome)"
 }
 
+# Antivírus e firewall de terceiros registrados na Central de Segurança (Kaspersky, ESET...).
+# $tipo: 'AntiVirusProduct' ou 'FirewallProduct'. Com $sessao (CIM), lê de outro PC. No Windows Server a central não existe.
+function Protecao-Terceiros([string]$tipo, $sessao) {
+    $alvo = @{}
+    if ($sessao) { $alvo.CimSession = $sessao }
+    foreach ($a in @(Get-CimInstance @alvo -Namespace 'root\SecurityCenter2' -ClassName $tipo -ErrorAction SilentlyContinue)) {
+        if (-not $a.displayName -or $a.displayName -match '^(Windows|Microsoft) Defender') { continue }
+        # productState: 0x1000 = ativo (0x0000 desligado, 0x2000 pausado, 0x3000 vencido); 0x10 = vacinas desatualizadas.
+        $estado = [int64]$a.productState
+        [pscustomobject]@{ Nome = $a.displayName; Ativo = (($estado -band 0xF000) -eq 0x1000); Desatualizado = (($estado -band 0xF0) -ne 0) }
+    }
+}
+
+# Situação real da proteção: com outro antivírus ativo, o Windows desliga o Defender de propósito.
+function Situacao-Protecao {
+    $avs = @(Protecao-Terceiros 'AntiVirusProduct')
+    $fws = @(Protecao-Terceiros 'FirewallProduct')
+    $mp = try { Get-MpComputerStatus -ErrorAction Stop } catch { $null }
+    $tempoReal = if ($mp) { $mp.RealTimeProtectionEnabled } else { $null }
+    # Passivo sem nenhum outro registrado na central: há outro antivírus, só não dá para saber o nome.
+    $passivo = $mp -and "$($mp.AMRunningMode)" -match 'Passive|EDR|SxS' -and -not $avs.Count
+    $perfisOff = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object { "$($_.Enabled)" -ne 'True' }).Count
+    $avAtivo = @($avs | Where-Object Ativo)
+    $fwAtivo = @($fws | Where-Object Ativo)
+    [pscustomobject]@{
+        Antivirus = ($avAtivo.Nome | Select-Object -Unique) -join ', '
+        Firewall = ($fwAtivo.Nome | Select-Object -Unique) -join ', '
+        AntivirusParado = (@($avs | Where-Object { -not $_.Ativo }).Nome | Select-Object -Unique) -join ', '
+        SemAntivirus = (-not $avAtivo.Count -and -not $passivo -and ($tempoReal -eq $false -or ($null -eq $tempoReal -and $avs.Count)))
+        SemFirewall = (-not $fwAtivo.Count -and $perfisOff -gt 0)
+    }
+}
+
 function Defender-Firewall {
     Titulo 'Windows Defender e Firewall'
     Aviso 'Desligar a proteção deixa o PC vulnerável. Use só para um teste rápido e LIGUE de novo depois.'
@@ -3530,12 +3571,22 @@ function Defender-Firewall {
     try { $mp = Get-MpComputerStatus -ErrorAction Stop; $rt = $mp.RealTimeProtectionEnabled; $tamper = $mp.IsTamperProtected } catch {}
     Etapa 'Lendo o Firewall...'
     $perfis = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue)
+    $situacao = Situacao-Protecao
     Limpar-Linha
     Write-Host ''
     Write-Host ('  Defender (proteção em tempo real): {0}' -f $(if ($null -eq $rt) { 'não foi possível ler' } elseif ($rt) { 'LIGADA' } else { 'desligada' }))
     foreach ($perfil in $perfis) {
-        Write-Host ('  Firewall {0,-8}: {1}' -f $perfil.Name, $(if ($perfil.Enabled) { 'LIGADO' } else { 'desligado' }))
+        Write-Host ('  Firewall {0,-8}: {1}' -f $perfil.Name, $(if ("$($perfil.Enabled)" -eq 'True') { 'LIGADO' } else { 'desligado' }))
     }
+    if ($situacao.Antivirus) { Ok "Antivírus ativo: $($situacao.Antivirus).$(if (-not $rt) { ' O Defender fica desligado de propósito.' })" }
+    elseif ($situacao.AntivirusParado) { Aviso "Antivírus instalado, mas desligado ou vencido: $($situacao.AntivirusParado)." }
+    if ($situacao.Firewall) { Ok "Firewall ativo: $($situacao.Firewall)." }
+    if ($situacao.Antivirus -and $situacao.Firewall) {
+        Write-Host 'Quem protege este PC é outro programa: para ligar ou desligar, use o próprio programa.'
+        return
+    }
+    if ($situacao.Antivirus) { Write-Host 'As opções abaixo mexem só no Firewall do Windows.' }
+    if ($situacao.Firewall) { Write-Host 'As opções abaixo mexem só no Defender.' }
     Write-Host ''
     Write-Host '  [1] Desligar Defender e Firewall'
     Write-Host '  [2] Ligar Defender e Firewall'
@@ -3543,14 +3594,20 @@ function Defender-Firewall {
     $op = "$(Read-Host 'Escolha')".Trim()
     if ($op -notin '1', '2') { return }
     $ligar = ($op -eq '2')
+    $mexeDefender = -not $situacao.Antivirus
+    $mexeFirewall = -not $situacao.Firewall
+    $oQue = if ($mexeDefender -and $mexeFirewall) { 'Defender e Firewall' } elseif ($mexeDefender) { 'o Defender' } else { 'o Firewall do Windows' }
+    $mudouDefender = $false
+    $mudouFirewall = $false
 
     if (-not $ligar) {
-        if ($tamper) {
+        if ($tamper -and $mexeDefender) {
             Erro 'A Proteção contra Adulteração (Tamper Protection) está LIGADA.'
             Write-Host 'Com ela ligada, o Windows não deixa desligar o Defender por script.'
             Write-Host 'Desligue antes em: Segurança do Windows > Proteção contra vírus e ameaças > Gerenciar configurações.'
+            if (-not $mexeFirewall) { return }
             if (-not (Confirmar 'Tentar mesmo assim (só o firewall será afetado)?')) { return }
-        } elseif (-not (Confirmar 'Confirma DESLIGAR Defender e Firewall?')) { return }
+        } elseif (-not (Confirmar "Confirma DESLIGAR ${oQue}?")) { return }
     }
 
     $alvo = if ($ligar) { 'LIGAR' } else { 'DESLIGAR' }
@@ -3558,31 +3615,40 @@ function Defender-Firewall {
 
     # Defender (proteção em tempo real)
     Etapa "Defender: $($alvo.ToLower())..."
-    try {
+    if ($situacao.Antivirus) { Aviso "Defender não alterado: quem protege é $($situacao.Antivirus)." }
+    else { try {
         Set-MpPreference -DisableRealtimeMonitoring (-not $ligar) -ErrorAction Stop
+        $mudouDefender = $ligar -or -not $tamper
         Ok "Defender: proteção em tempo real definida para $(if ($ligar) {'LIGADA'} else {'desligada'})."
     } catch {
         Erro "Defender não pôde ser alterado: $($_.Exception.Message)"
         if ($tamper) { Write-Host 'Motivo provável: Proteção contra Adulteração ligada.' }
-    }
+    } }
 
     # Firewall (todos os perfis)
     Etapa "Firewall: $($alvo.ToLower())..."
-    try {
+    if ($situacao.Firewall) { Aviso "Firewall do Windows não alterado: quem protege é $($situacao.Firewall)." }
+    else { try {
         Set-NetFirewallProfile -All -Enabled $(if ($ligar) { 'True' } else { 'False' }) -ErrorAction Stop
+        $mudouFirewall = $true
         Ok "Firewall $(if ($ligar) {'ligado'} else {'desligado'}) em todos os perfis."
     } catch {
         Erro "Firewall não pôde ser alterado: $($_.Exception.Message)"
-    }
+    } }
 
     # Segurança: ao desligar, agenda a religação automática (como SYSTEM) para o PC não ficar desprotegido
     # se a TI esquecer. Ao ligar, cancela o agendamento.
     $tarefa = 'PainelTI - religar Defender e Firewall'
     if ($ligar) {
-        Unregister-ScheduledTask -TaskName $tarefa -Confirm:$false -ErrorAction SilentlyContinue
-    } else {
+        # Se algo não religou, o agendamento fica valendo para tentar de novo.
+        if (($mudouDefender -or -not $mexeDefender) -and ($mudouFirewall -or -not $mexeFirewall)) { Unregister-ScheduledTask -TaskName $tarefa -Confirm:$false -ErrorAction SilentlyContinue }
+    } elseif ($mudouDefender -or $mudouFirewall) {
         try {
-            $cmd = "Set-MpPreference -DisableRealtimeMonitoring `$false; Set-NetFirewallProfile -All -Enabled True; Unregister-ScheduledTask -TaskName '$tarefa' -Confirm:`$false"
+            # Religa só o que foi desligado aqui.
+            $religar = ''
+            if ($mudouDefender) { $religar += 'Set-MpPreference -DisableRealtimeMonitoring $false; ' }
+            if ($mudouFirewall) { $religar += 'Set-NetFirewallProfile -All -Enabled True; ' }
+            $cmd = "${religar}Unregister-ScheduledTask -TaskName '$tarefa' -Confirm:`$false"
             $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -Command `"$cmd`""
             $quando = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(60)
             Register-ScheduledTask -TaskName $tarefa -Action $acao -Trigger $quando -User 'SYSTEM' -RunLevel Highest -Settings (Configuracao-Tarefa) -Force -ErrorAction Stop | Out-Null
@@ -3836,11 +3902,17 @@ function Mostrar-Menu {
     Write-Host ("              versão $VersaoPainel") -ForegroundColor DarkGray
     Write-Host '============================================================' -ForegroundColor DarkCyan
     Write-Host (" PC: {0}   Usuário logado: {1}" -f $env:COMPUTERNAME, $(if ($usuario) { $usuario.Nome } else { '-' }))
-    $tempoReal = try { (Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled } catch { $null }
-    $semFirewall = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object { -not $_.Enabled }).Count
-    if ($tempoReal -eq $false -or $semFirewall) {
-        Write-Host ' ATENÇÃO: Defender e/ou Firewall DESLIGADOS. Religue em Segurança > Defender e Firewall.' -ForegroundColor Red
+    $s = Situacao-Protecao
+    if ($s.Antivirus) { Write-Host " Antivírus: $($s.Antivirus)" -ForegroundColor DarkGray }
+    if ($s.SemAntivirus) {
+        $qual = if ($s.AntivirusParado) { "$($s.AntivirusParado) desligado ou vencido" } else { 'Defender DESLIGADO' }
+        Write-Host " ATENÇÃO: PC sem antivírus ativo ($qual)." -ForegroundColor Red
     }
+    # Nem todo antivírus registra o firewall dele no Windows: com um ativo, só informa, sem alarme.
+    $alarmeFirewall = $s.SemFirewall -and -not $s.Antivirus
+    if ($alarmeFirewall) { Write-Host ' ATENÇÃO: Firewall do Windows DESLIGADO.' -ForegroundColor Red }
+    elseif ($s.SemFirewall) { Write-Host " Firewall do Windows desligado: confira se o firewall do $($s.Antivirus) está ligado." -ForegroundColor DarkGray }
+    if ($s.SemAntivirus -or $alarmeFirewall) { Write-Host ' Religue em Segurança > Desligar/ligar Defender e Firewall.' -ForegroundColor Red }
     foreach ($g in $grupos.Keys) {
         Write-Host ''
         Write-Host "--- $g ---" -ForegroundColor DarkCyan

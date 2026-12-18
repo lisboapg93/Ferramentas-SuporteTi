@@ -1,4 +1,4 @@
-# Painel de Suporte TI — v3.3.0
+# Painel de Suporte TI — v3.3.1
 
 Menu em PowerShell com as rotinas de suporte mais comuns em PCs Windows 10/11. Tudo o que é feito fica registrado em log.
 
@@ -129,7 +129,7 @@ Guarde também a pasta do painel no pendrive da TI e rode `Recuperar Windows.cmd
 
 ## Cuidados
 
-- **Defender/Firewall desligados** deixam o PC exposto. A proteção volta sozinha em 60 min e o menu mostra um alerta enquanto estiver desligada.
+- **Defender/Firewall desligados** deixam o PC exposto. A proteção volta sozinha em 60 min e o menu mostra um alerta enquanto estiver desligada. Com outro antivírus ativo (Kaspersky, ESET...), o Defender fica desligado de propósito: o painel mostra o nome do antivírus, sem alerta.
 - **Backup com Wi-Fi** guarda as senhas em texto: proteja o pendrive.
 - **Chave do BitLocker:** não envie por e-mail ou chat.
 - **Reset de rede** só vale depois de reiniciar, e o acesso remoto cai no reinício.
