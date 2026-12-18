@@ -1,0 +1,63 @@
+# Publica um release com o SuporteTi.zip a cada tag de versão (vX.Y.Z) enviada.
+# O botão "Run workflow" (aba Actions) publica uma tag que já existe.
+name: Publicar release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag da versão a publicar (ex.: v3.3.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Montar o ZIP e as notas
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Tag inválida: $TAG"; exit 1; }
+          git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || { echo "::error::A tag $TAG não existe"; exit 1; }
+          VERSAO="${TAG#v}"
+          mkdir saida
+          # A versão escrita no painel e na ferramenta de emergência tem que ser a da tag.
+          git show "$TAG:PainelTI.ps1" > saida/painel.txt
+          git show "$TAG:Recuperar Windows.cmd" > saida/recuperar.txt
+          grep -qF "\$VersaoPainel = '$VERSAO'" saida/painel.txt || { echo "::error::PainelTI.ps1 não está na versão $VERSAO"; exit 1; }
+          grep -qF "VERSAO=$VERSAO\"" saida/recuperar.txt || { echo "::error::Recuperar Windows.cmd não está na versão $VERSAO"; exit 1; }
+          # Arquivos na raiz do ZIP: o "Extrair tudo" do Windows cria uma pasta só, SuporteTi.
+          git archive --format=zip -o saida/SuporteTi.zip "$TAG" -- . ':(exclude).github'
+          # Notas = seção desta versão no CHANGELOG.
+          git show "$TAG:CHANGELOG.md" > saida/changelog.txt
+          awk -v v="$VERSAO" 'index($0, "## [" v "]") == 1 { s = 1; next } /^## \[/ { s = 0 } s' saida/changelog.txt > saida/notas.md
+          printf '\n---\n**Como usar:** baixe o `SuporteTi.zip`, extraia a pasta e abra o `Abrir Painel TI.bat`.\n' >> saida/notas.md
+
+      - name: Publicar
+        run: |
+          set -euo pipefail
+          # Só a maior versão vira "latest": publicar uma antiga não muda o link de download.
+          MAIOR="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -1)"
+          if [ "$TAG" = "$MAIOR" ]; then LATEST=true; else LATEST=false; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" saida/SuporteTi.zip --clobber
+          else
+            gh release create "$TAG" saida/SuporteTi.zip --verify-tag --latest="$LATEST" \
+              --title "Painel de Suporte TI ${TAG#v}" --notes-file saida/notas.md
+          fi

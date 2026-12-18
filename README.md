@@ -4,7 +4,7 @@ Menu em PowerShell com as rotinas de suporte mais comuns em PCs Windows 10/11. T
 
 ## Como usar
 
-1. Copie a pasta para o PC ou para um pendrive (não abra direto da rede).
+1. Baixe o [SuporteTi.zip](https://github.com/lisboapg93/Ferramentas-SuporteTi/releases/latest/download/SuporteTi.zip), clique em **Extrair tudo** e deixe a pasta no PC ou num pendrive (não abra de dentro do ZIP nem direto da rede).
 2. Dê dois cliques em **`Abrir Painel TI.bat`** e aceite a permissão de administrador.
 3. Escolha a opção pelo número. O painel mostra o tempo estimado e pergunta se pode começar: **S** ou **Y** começa, **N** volta ao menu. Nas opções que precisam de internet, ele testa a conexão antes; sem internet, a opção não começa.
 
@@ -163,7 +163,7 @@ Guarde também a pasta do painel no pendrive da TI e rode `Recuperar Windows.cmd
   - **CORREÇÃO** (3.1.**1**): só conserto de bug.
   - **MENOR** (3.**2**.0): opção nova ou melhoria que não muda o uso.
   - **MAIOR** (**4**.0.0): mudança que quebra o uso anterior (ex.: backups antigos deixam de ser lidos).
-- Cada versão é registrada no [CHANGELOG.md](CHANGELOG.md) e marcada no git com a tag `vX.Y.Z`.
+- Cada versão é registrada no [CHANGELOG.md](CHANGELOG.md) e marcada no git com a tag `vX.Y.Z`. Ao enviar a tag, o GitHub publica sozinho o release com o `SuporteTi.zip` (`.github/workflows/release.yml`); ele recusa se a versão dos arquivos não bater com a da tag.
 - Os números do menu são gerados em sequência. Para incluir uma opção, adicione-a no grupo certo em `$grupos`: a numeração se ajusta sozinha.
 - Mantenha a `VERSAO` do `Recuperar Windows.cmd` igual à `$VersaoPainel`. O `.cmd` não tem acentos de propósito: a tela de recuperação não mostra acentos direito.
 - O `.bat` lê o script como texto. Assim, funciona com política que bloqueia `.ps1` e com qualquer nome de pasta.
