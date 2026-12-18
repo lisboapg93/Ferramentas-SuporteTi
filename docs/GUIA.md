@@ -27,6 +27,10 @@ As ações agem no **usuário logado no PC**, mesmo que a TI abra o painel com a
 | Tela azul | Análise de tela azul (aponta o driver culpado) → Saúde do disco → Dispositivos com erro |
 | Desliga ou reinicia sozinho, sem tela azul | Eventos críticos → Saúde da bateria |
 | "Você entrou com um perfil temporário" | Perfis de usuário → Corrigir perfil temporário |
+| Menu Iniciar, pesquisa ou barra de tarefas não funciona | Reparar o menu Iniciar e a barra de tarefas (opções 1 e 2) → SFC → DISM |
+| Calculadora, Fotos ou outro app do Windows sumiu ou não abre | Reparar ou reinstalar os apps da Loja |
+| Microsoft Store não abre ou não baixa | Reparar ou reinstalar os apps da Loja (limpar o cache) |
+| Inventário, antivírus ou Intune com erro de WMI | Reparar o WMI |
 | Menu Iniciar, pesquisa ou área de trabalho quebrados só para uma pessoa | Perfis de usuário → Recriar perfil → Copiar dados do perfil antigo |
 | Esqueceu a senha da conta local, conta bloqueada, precisa ser admin | Contas locais e administradores |
 | Saber a situação de todos os PCs da empresa | Inventário de vários PCs da rede |
@@ -53,7 +57,7 @@ $SharePointEmpresa = 'suaempresa.sharepoint.com'
 
 | Grupo | O que faz |
 |---|---|
-| Manutenção | Limpezas, maiores pastas do disco, SFC, DISM, chkdsk, saúde do disco, corrigir registro, ponto de restauração, serviços travados, programas de inicialização, data e hora |
+| Manutenção | Limpezas, maiores pastas do disco, SFC, DISM, chkdsk, saúde do disco, corrigir registro, ponto de restauração, serviços travados, **menu Iniciar**, **apps da Loja**, **WMI**, programas de inicialização, data e hora |
 | Rede | Reset de rede, informações, teste de conexão (roteador, internet, Microsoft 365, Teams), **Wi-Fi**, limpar DNS |
 | Impressão | Destravar a fila e listar impressoras |
 | Diagnóstico | Informações e ficha do PC, processos, eventos críticos, **lentidão**, câmera/microfone/som, bateria, **tela azul** e **check-up completo** |
@@ -77,6 +81,9 @@ Tarefas longas mostram uma barra com o tempo restante aproximado: `[████
 - **Bateria:** capacidade atual comparada à de fábrica, ciclos de carga e relatório da bateria do Windows.
 - **Check-up completo:** roda todos os diagnósticos sem alterar nada e gera um `.txt` para anexar ao chamado (1 a 2 min).
 - **Drivers desconhecidos:** identifica, sem internet, o tipo e o fabricante prováveis de cada aparelho sem driver e pesquisa o ID no navegador.
+- **Menu Iniciar:** três níveis, do mais leve ao mais forte: reiniciar, registrar de novo e voltar os itens fixados ao padrão. A barra de tarefas some por alguns segundos.
+- **Apps da Loja:** repara os apps instalados mantendo dados e logins, e reinstala os que vêm com o Windows e foram removidos. Primeiro procura no próprio PC; só baixa se precisar.
+- **WMI:** testa antes e avisa se está saudável. O reparo também vai do mais leve ao mais forte.
 - **Tela azul:** lista as telas azuis dos últimos 90 dias com a causa provável de cada código. Com o depurador da Microsoft (o painel instala se precisar), aponta o **driver culpado**, o fabricante e a versão. Copia os relatórios `.dmp` num `.zip` para o chamado.
 - **Perfis de usuário:** mostra perfis temporários e corrompidos; corrige o "perfil temporário" pelo registro (com backup), recria um perfil corrompido **sem perder arquivos** (a pasta antiga é renomeada) e depois copia Área de Trabalho, Documentos, favoritos e assinaturas para o perfil novo. Apaga perfis sem uso há mais de 90 dias (pede para digitar APAGAR).
 - **Contas locais:** ativa/desativa, redefine senha, desbloqueia e põe ou tira do grupo Administradores (aceita contas do domínio e do Entra ID). Nunca tira o próprio admin nem o último administrador.
@@ -143,6 +150,7 @@ Guarde também a pasta do painel no pendrive da TI e rode `Recuperar Windows.cmd
 - **Recriar o cache do Outlook** baixa a caixa de novo do servidor: em caixas grandes pode levar horas.
 - **Atualizar todos os programas** pode fechar programas abertos.
 - **Corrigir registro** só remove o que aponta, com certeza, para arquivo inexistente. Antes, faz ponto de restauração e backup `.reg`.
+- **Zerar o WMI** é o último recurso: antivírus e programas de gerenciamento da empresa podem precisar ser reparados depois.
 - **SFC, DISM e atualização de drivers** podem levar vários minutos: não feche a janela.
 
 ## Glossário
@@ -160,6 +168,7 @@ Guarde também a pasta do painel no pendrive da TI e rode `Recuperar Windows.cmd
 | BitLocker | Criptografia do disco. Sem a chave de recuperação, os dados ficam inacessíveis. |
 | OneDrive | Armazenamento em nuvem da Microsoft; pastas nele já têm cópia online. |
 | OST | Cópia local da caixa do Outlook. Pode ser recriada: tudo volta do servidor. |
+| WMI | Base de informações do Windows, usada por antivírus, inventário, Intune e pelo próprio painel. |
 | winget | Gerenciador de programas do Windows, usado para atualizar programas de uma vez. |
 | Assistência Rápida | Acesso remoto da Microsoft que já vem no Windows (Quick Assist). |
 

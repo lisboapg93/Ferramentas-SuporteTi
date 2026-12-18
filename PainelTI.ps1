@@ -22,7 +22,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 #   CORREÇÃO (3.1.1): só correção de bug.  MENOR (3.2.0): opção nova ou melhoria.  MAIOR (4.0.0): mudança que quebra
 #   o uso anterior (ex.: formato de backup incompatível). Registre cada versão no CHANGELOG.md.
 #   Mantenha a VERSAO do "Recuperar Windows.cmd" igual a esta.
-$VersaoPainel = '3.3.1'
+$VersaoPainel = '3.4.0'
 
 # Ajuste aqui o endereço do SharePoint da sua empresa (usado no teste de conexão).
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
@@ -137,7 +137,7 @@ function Pausar { Limpar-Linha; Write-Host ''; Read-Host 'Enter para voltar ao m
 
 # Usuário logado na máquina (não o admin que abriu o painel) e a pasta do perfil dele.
 function Obter-UsuarioLogado {
-    $nome = (Get-CimInstance Win32_ComputerSystem).UserName
+    $nome = (Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 20 -ErrorAction SilentlyContinue).UserName
     if (-not $nome) { return $null }
     $sid = $null
     try { $sid = (New-Object Security.Principal.NTAccount $nome).Translate([Security.Principal.SecurityIdentifier]).Value } catch {}
@@ -147,7 +147,7 @@ function Obter-UsuarioLogado {
         # o nome cortado (o Windows encurta nomes longos). Sem um único candidato, não chuta: fica sem perfil.
         $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         $folha = ($nome -split '\\')[-1]
-        $carregados = @(Get-CimInstance Win32_UserProfile -Filter 'Loaded = TRUE AND Special = FALSE' -ErrorAction SilentlyContinue |
+        $carregados = @(Get-CimInstance Win32_UserProfile -Filter 'Loaded = TRUE AND Special = FALSE' -OperationTimeoutSec 20 -ErrorAction SilentlyContinue |
             Where-Object { $_.LocalPath -like "$env:SystemDrive\Users\*" -and $_.SID -ne $eu })
         $p = @($carregados | Where-Object {
                 $pasta = Split-Path $_.LocalPath -Leaf
@@ -2645,6 +2645,430 @@ function Ferramenta-Emergencia {
     Escrever-Log 'Consultou a ferramenta de emergência'
 }
 
+# ---------- WMI, apps da Loja e menu Iniciar ----------
+
+$WinMgmt = Join-Path $env:SystemRoot 'System32\wbem\WinMgmt.exe'
+
+# Consultas básicas em partes diferentes do WMI. Devolve as que falharam (vazio = tudo funcionando).
+function Testar-WMI {
+    $testes = @(
+        @('Sistema', { Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 20 -ErrorAction Stop }),
+        @('Computador', { Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 20 -ErrorAction Stop }),
+        @('Disco', { Get-CimInstance Win32_LogicalDisk -OperationTimeoutSec 20 -ErrorAction Stop }),
+        @('Registro', { Get-CimClass -Namespace root\default -ClassName StdRegProv -OperationTimeoutSec 20 -ErrorAction Stop }),
+        @('Rede', { Get-CimClass -Namespace root\StandardCimv2 -ClassName MSFT_NetAdapter -OperationTimeoutSec 20 -ErrorAction Stop })
+    )
+    foreach ($t in $testes) {
+        $erro = $null
+        try { if (-not (& $t[1])) { $erro = 'não devolveu nada' } } catch { $erro = $_.Exception.Message.Trim() }
+        if ($erro) { [pscustomobject]@{ Nome = $t[0]; Erro = $erro } }
+    }
+}
+
+# Roda o WinMgmt.exe com limite de tempo (com o WMI travado, ele pode não terminar nunca).
+# O texto muda com o idioma do Windows: devolve o código e o texto.
+function Executar-WinMgmt([string]$parametros, [int]$segundos = 120) {
+    $info = New-Object Diagnostics.ProcessStartInfo $WinMgmt, $parametros
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    try { $proc = [Diagnostics.Process]::Start($info) } catch { return [pscustomobject]@{ Codigo = -1; Texto = $_.Exception.Message } }
+    $saida = $proc.StandardOutput.ReadToEndAsync()
+    $erros = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit($segundos * 1000)) {
+        try { $proc.Kill() } catch {}
+        return [pscustomobject]@{ Codigo = -1; Texto = "sem resposta em $segundos segundos" }
+    }
+    return [pscustomobject]@{ Codigo = $proc.ExitCode; Texto = "$($saida.Result) $($erros.Result)".Trim() }
+}
+
+function Verificar-RepositorioWMI {
+    $r = Executar-WinMgmt '/verifyrepository'
+    $ok = $r.Codigo -eq 0 -and $r.Texto -notmatch 'inconsist|not consistent|n.o .{0,12}consistente|0x8'
+    [pscustomobject]@{ Ok = $ok; Texto = $r.Texto }
+}
+
+# Para os serviços que dependem do WMI, roda o reparo e liga de volta os que estavam ligados.
+function Reparar-RepositorioWMI([string]$modo) {
+    $dependentes = @((Get-Service Winmgmt).DependentServices | Where-Object Status -eq 'Running')
+    foreach ($d in $dependentes) { Stop-Service -Name $d.Name -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
+    try { return (Executar-WinMgmt $modo 600) }
+    finally {
+        Start-Service Winmgmt -ErrorAction SilentlyContinue
+        foreach ($d in $dependentes) { Start-Service -Name $d.Name -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
+    }
+}
+
+# Depois de mexer no serviço, o WMI demora alguns segundos para responder: tenta 3 vezes.
+function Resultado-WMI {
+    $falhas = @()
+    foreach ($i in 1..3) {
+        Start-Sleep -Seconds 5
+        $falhas = @(Testar-WMI)
+        if (-not $falhas.Count) { break }
+    }
+    $rep = Verificar-RepositorioWMI
+    Limpar-Linha
+    if (-not $falhas.Count -and $rep.Ok) { Ok 'WMI funcionando e repositório consistente.'; return $true }
+    foreach ($f in $falhas) { Erro "$($f.Nome): $($f.Erro)" }
+    if (-not $rep.Ok) { Aviso "Repositório: $($rep.Texto)" }
+    return $false
+}
+
+function Reparar-WMI {
+    Titulo 'Reparar o WMI'
+    Write-Host 'O WMI é de onde o Windows e os programas tiram as informações do PC. Com defeito, falham o inventário,'
+    Write-Host 'o antivírus, o Intune, as políticas da empresa e várias opções deste painel.'
+    Iniciar-Etapas 2
+    Etapa 'Testando as consultas do WMI...'
+    $servico = Get-Service Winmgmt -ErrorAction SilentlyContinue
+    if (-not $servico) { Erro 'O serviço do WMI (Winmgmt) não existe neste Windows: rode o SFC e o DISM.'; return }
+    $falhas = @(Testar-WMI)
+    Etapa 'Verificando o repositório...'
+    $rep = Verificar-RepositorioWMI
+    Limpar-Linha
+    Write-Host ''
+    Write-Host "  Serviço:     $(if ($servico.StartType -eq 'Disabled') { 'DESATIVADO' } elseif ($servico.Status -eq 'Running') { 'ligado' } else { "$($servico.Status)" })"
+    Write-Host "  Consultas:   $(if ($falhas.Count) { "$($falhas.Count) com erro" } else { 'todas funcionando' })"
+    Write-Host "  Repositório: $($rep.Texto)"
+    foreach ($f in $falhas) { Erro "$($f.Nome): $($f.Erro)" }
+    $bom = -not $falhas.Count -and $rep.Ok
+    if ($bom) { Ok 'O WMI está respondendo bem: não precisa de reparo.' }
+    else { Aviso 'O WMI tem problema. Comece pela opção 1 e só avance se não resolver.' }
+    Escrever-Log "WMI: $($falhas.Count) consulta(s) com erro, repositório $(if ($rep.Ok) { 'consistente' } else { 'com problema' })"
+    if ($script:Automatico) { return }
+
+    Write-Host ''
+    Write-Host '  [1] Reiniciar o WMI (menos de 1 minuto)'
+    Write-Host '  [2] Reparar o repositório, mantendo os dados (1 a 5 minutos)'
+    Write-Host '  [3] Zerar o repositório: último recurso (2 a 10 minutos)'
+    Write-Host '  [0] Voltar'
+    $op = "$(Read-Host 'Escolha')".Trim()
+    if ($op -notin '1', '2', '3') { return }
+    if ($servico.StartType -eq 'Disabled') {
+        if (-not (Confirmar 'O serviço do WMI está desativado. Voltar para automático?')) { return }
+        try { Set-Service Winmgmt -StartupType Automatic -ErrorAction Stop } catch { Erro "Não consegui: $($_.Exception.Message)"; return }
+    }
+
+    if ($op -eq '1') {
+        Iniciar-Etapas 2
+        Etapa 'Reiniciando o WMI e os serviços que dependem dele...'
+        $dependentes = @((Get-Service Winmgmt).DependentServices | Where-Object Status -eq 'Running')
+        $erroServico = $null
+        try { Restart-Service Winmgmt -Force -ErrorAction Stop -WarningAction SilentlyContinue } catch { $erroServico = $_.Exception.Message }
+        Start-Service Winmgmt -ErrorAction SilentlyContinue
+        foreach ($d in $dependentes) { Start-Service -Name $d.Name -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
+        Etapa 'Testando de novo...'
+        $ok = Resultado-WMI
+        if ($erroServico) { Aviso "O serviço não reiniciou: $erroServico" }
+        if (-not $ok) { Write-Host 'Reinicie o PC. Se continuar, use a opção 2.' }
+        Escrever-Log "WMI: serviço reiniciado (ok: $($ok -and -not $erroServico))"
+        return
+    }
+
+    if ($op -eq '3') {
+        # Em servidores, zerar o WMI pode derrubar Hyper-V, cluster e outros papéis.
+        if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\ProductOptions' -ErrorAction SilentlyContinue).ProductType -ne 'WinNT') {
+            Erro 'Este PC é um servidor: zerar o WMI pode derrubar serviços dele. Opção bloqueada.'; return
+        }
+        Write-Host ''
+        Write-Host 'ATENÇÃO: o WMI volta ao estado inicial do Windows. Programas que registram dados nele (antivírus,' -ForegroundColor Red
+        Write-Host 'gerenciamento da empresa como SCCM, monitoramento) podem precisar ser reparados ou reinstalados.' -ForegroundColor Red
+        if ($bom) { Aviso 'O WMI deste PC está respondendo bem: zerar não deve ajudar e pode causar problemas.' }
+        if ((Read-Host 'Para confirmar, digite ZERAR').Trim() -cne 'ZERAR') { Aviso 'Cancelado.'; return }
+    } elseif (-not (Confirmar 'Reparar o repositório do WMI?')) { return }
+
+    Iniciar-Etapas 3
+    Etapa 'Guardando uma cópia do repositório...'
+    $copia = Join-Path $PastaTI ('WMI_{0:yyyy-MM-dd_HHmmss}.rep' -f (Get-Date))
+    $b = Executar-WinMgmt "/backup `"$copia`""
+    if ($b.Codigo -ne 0 -or -not (Test-Path -LiteralPath $copia)) {
+        Aviso "Não consegui guardar a cópia: $($b.Texto)"
+        if (-not (Confirmar 'Continuar sem cópia? (normal quando o repositório já está corrompido)')) { return }
+        $copia = $null
+    }
+    Etapa $(if ($op -eq '2') { 'Reparando o repositório...' } else { 'Zerando o repositório...' })
+    $r = Reparar-RepositorioWMI $(if ($op -eq '2') { '/salvagerepository' } else { '/resetrepository' })
+    Etapa 'Testando de novo...'
+    $ok = Resultado-WMI
+    if ($r.Texto) { Write-Host "Resposta do Windows: $($r.Texto)" }
+    if ($copia) { Write-Host "Cópia do repositório anterior: $copia" }
+    if ($r.Codigo -ne 0) { Aviso 'O Windows não concluiu o reparo (costuma ser um serviço usando o WMI). Reinicie o PC e tente de novo logo ao entrar.' }
+    elseif ($ok) { Write-Host 'Reinicie o PC para os programas voltarem a usar o WMI.' }
+    elseif ($op -eq '2') { Write-Host 'Reinicie o PC e teste. Se continuar: rode o SFC e o DISM e, por último, a opção 3.' }
+    else { Write-Host 'Reinicie o PC e rode o SFC e o DISM.' }
+    Escrever-Log "WMI: $(if ($op -eq '2') { 'repositório reparado' } else { 'repositório zerado' }) (código $($r.Codigo), ok: $ok)"
+}
+
+# Usuário logado para os reparos que rodam na sessão dele. Sem o WMI não dá nem para saber quem é.
+function Usuario-ParaReparo {
+    try { $null = Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 20 -ErrorAction Stop }
+    catch { Erro 'O WMI deste PC está com defeito, e este reparo depende dele. Use antes a opção "Reparar o WMI".'; return $null }
+    $usuario = Obter-UsuarioLogado
+    if ($usuario -and $usuario.Sid) { return $usuario }
+    Erro 'Nenhum usuário logado identificado. Peça para a pessoa entrar no Windows.'
+    return $null
+}
+
+# Roda um comando como o usuário logado e devolve as linhas que ele gravar com a função Dizer.
+# Codigo = $null quando não rodou ou passou do tempo (as linhas gravadas até ali vêm mesmo assim).
+function Executar-ComRelatorio($usuario, [string]$comando, [int]$segundos) {
+    $arq = Join-Path $env:SystemRoot ('Temp\PainelTI_{0}.txt' -f [guid]::NewGuid())
+    $inicio = '$ProgressPreference = "SilentlyContinue"; function Dizer($t) { [IO.File]::AppendAllText("ARQUIVO_SAIDA", "$t`r`n", (New-Object Text.UTF8Encoding $false)) }'.Replace('ARQUIVO_SAIDA', $arq)
+    try {
+        $codigo = Executar-ComoUsuario $usuario ($inicio + "`r`n" + $comando) $segundos
+        $linhas = @(if (Test-Path -LiteralPath $arq) { Get-Content -LiteralPath $arq -Encoding UTF8 })
+        return [pscustomobject]@{ Codigo = $codigo; Linhas = $linhas }
+    } finally { Remove-Item -LiteralPath $arq -Force -ErrorAction SilentlyContinue }
+}
+
+# Apps que vêm com o Windows: nome, pacote, código na Loja e compilação mínima do Windows.
+$AppsWindows = @(
+    @('Microsoft Store', 'Microsoft.WindowsStore', '9WZDNCRFJBMP', 0),
+    @('Instalador de Aplicativo (winget)', 'Microsoft.DesktopAppInstaller', '9NBLGGH4NNS1', 0),
+    @('Calculadora', 'Microsoft.WindowsCalculator', '9WZDNCRFHVN5', 0),
+    @('Fotos', 'Microsoft.Windows.Photos', '9WZDNCRFJBH4', 0),
+    @('Câmera', 'Microsoft.WindowsCamera', '9WZDNCRFJBBG', 0),
+    @('Ferramenta de Captura', 'Microsoft.ScreenSketch', '9MZ95KL8MR0L', 0),
+    @('Notas Autoadesivas', 'Microsoft.MicrosoftStickyNotes', '9NBLGGH4QGHW', 0),
+    @('Gravador de Som', 'Microsoft.WindowsSoundRecorder', '9WZDNCRFHWKN', 0),
+    @('Relógio e Alarmes', 'Microsoft.WindowsAlarms', '9WZDNCRFJ3PR', 0),
+    @('Bloco de Notas', 'Microsoft.WindowsNotepad', '9MSMLRH6LZF3', 22000),
+    @('Paint', 'Microsoft.Paint', '9PCFS5B6T72H', 22000),
+    @('Terminal', 'Microsoft.WindowsTerminal', '9N0DX20HK701', 22000)
+)
+
+# Apps da lista acima que o usuário não tem.
+function Apps-Faltando($usuario) {
+    $instalados = @(Get-AppxPackage -User $usuario.Sid -ErrorAction Stop | ForEach-Object Name)
+    if (-not $instalados.Count) { throw 'o Windows não devolveu a lista de apps do usuário' }
+    $compilacao = [Environment]::OSVersion.Version.Build
+    foreach ($a in $AppsWindows) {
+        if ($compilacao -ge $a[3] -and $a[1] -notin $instalados) { [pscustomobject]@{ Nome = $a[0]; Pacote = $a[1]; Loja = $a[2] } }
+    }
+}
+
+function Reinstalar-AppsLoja {
+    Titulo 'Reparar ou reinstalar os apps da Loja'
+    $usuario = Usuario-ParaReparo
+    if (-not $usuario) { return }
+    Write-Host "Usuário: $($usuario.Nome)"
+    Write-Host ''
+    Write-Host '  [1] Limpar o cache da Loja: ela não abre ou não baixa (menos de 2 minutos)'
+    Write-Host '  [2] Reparar todos os apps do usuário: apps que não abrem (2 a 8 minutos)'
+    Write-Host '  [3] Reinstalar apps do Windows que faltam: Loja, Calculadora, Fotos, Captura... (1 a 15 minutos)'
+    Write-Host '  [0] Voltar'
+    switch ("$(Read-Host 'Escolha')".Trim()) {
+        '1' {
+            Aviso 'A Loja será fechada e abre sozinha no fim.'
+            if (-not (Confirmar 'Começar agora')) { return }
+            Iniciar-Etapas 1
+            Etapa 'Limpando o cache da Loja...'
+            $r = Executar-ComoUsuario $usuario 'try { $p = Start-Process wsreset.exe -PassThru -ErrorAction Stop; if (-not $p.WaitForExit(80000)) { exit 2 } } catch { exit 1 }' 100
+            if ($r -eq 0) { Ok 'Cache da Loja limpo.' }
+            else { Aviso 'Não consegui confirmar a limpeza. Se a Loja não abrir, aperte Win+R na tela da pessoa e digite wsreset.exe' }
+            Escrever-Log "Loja: cache limpo para $($usuario.Nome) (código $r)"
+        }
+        '2' {
+            Write-Host 'Registra de novo os apps já instalados. Dados e logins dos apps são mantidos.'
+            Aviso 'Peça para fechar os apps abertos: os que estiverem em uso são pulados.'
+            if (-not (Confirmar 'Começar agora')) { return }
+            Iniciar-Etapas 1
+            Etapa 'Reparando os apps (até 8 minutos, não feche a janela)...'
+            $r = Executar-ComRelatorio $usuario @'
+foreach ($p in @(Get-AppxPackage | Where-Object { $_.InstallLocation -and -not $_.IsFramework -and "$($_.SignatureKind)" -ne 'System' })) {
+    try { Add-AppxPackage -DisableDevelopmentMode -Register "$($p.InstallLocation)\AppxManifest.xml" -ErrorAction Stop; Dizer "OK|$($p.Name)" }
+    catch {
+        $m = "$($_.Exception.Message)"
+        if ($m -match '0x80073D02') { Dizer "USO|$($p.Name)" }
+        elseif ($m -match '0x80073D06') { Dizer "OK|$($p.Name)" }
+        else { Dizer "ERRO|$($p.Name)|$(($m -split "`n")[0].Trim())" }
+    }
+}
+Dizer 'FIM'
+'@ 500
+            Limpar-Linha
+            $feitos = @($r.Linhas -like 'OK|*').Count
+            $emUso = @($r.Linhas -like 'USO|*' | ForEach-Object { $_.Split('|')[1] })
+            $erros = @($r.Linhas -like 'ERRO|*')
+            if (-not $r.Linhas.Count) { Erro 'Não consegui rodar na sessão do usuário. Confira se a pessoa está com a conta aberta.'; return }
+            Ok "$feitos app(s) reparado(s)."
+            if ($emUso.Count) { Aviso "Em uso, não reparados: $($emUso -join ', '). Feche e rode de novo se algum deles for o problema." }
+            foreach ($e in $erros | Select-Object -First 10) { $c = $e.Split('|', 3); Erro "$($c[1]): $($c[2])" }
+            if ('FIM' -notin $r.Linhas) { Aviso 'O tempo acabou no meio do reparo: rode de novo até o fim, para nenhum app ficar pela metade.' }
+            Escrever-Log "Apps da Loja: $feitos reparado(s), $($emUso.Count) em uso, $($erros.Count) com erro ($($usuario.Nome))"
+        }
+        '3' {
+            $paginaAberta = $false
+            $faltam = @(Apps-Faltando $usuario)
+            if (-not $faltam.Count) { Ok 'Nenhum app básico do Windows está faltando.'; return }
+            Write-Host ''
+            Write-Host 'Faltando para este usuário (a empresa pode ter removido alguns de propósito):'
+            $i = 0
+            foreach ($f in $faltam) { $i++; Write-Host ('  {0,2}. {1}' -f $i, $f.Nome) }
+            $r = "$(Read-Host 'Números a reinstalar, separados por vírgula (T = todos, Enter volta)')".Trim()
+            if (-not $r) { return }
+            $escolhidos = if ($r -match '^[tT]$') { $faltam } else {
+                @($r -split '[,; ]+' | Where-Object { $_ -match '^\d{1,3}$' -and [int]$_ -ge 1 -and [int]$_ -le $faltam.Count } | Select-Object -Unique | ForEach-Object { $faltam[[int]$_ - 1] })
+            }
+            $escolhidos = @($escolhidos)
+            if (-not $escolhidos.Count) { Aviso 'Nenhum número válido.'; return }
+
+            # 1ª tentativa, sem internet: o app pode estar no PC (outro usuário tem) e só faltar o registro.
+            Iniciar-Etapas 1
+            Etapa 'Procurando os apps neste PC...'
+            $nomes = ($escolhidos | ForEach-Object { "'$($_.Pacote)_8wekyb3d8bbwe'" }) -join ', '
+            Executar-ComoUsuario $usuario "foreach (`$f in $nomes) { try { Add-AppxPackage -RegisterByFamilyName -MainPackage `$f -ErrorAction Stop } catch {} }" 120 | Out-Null
+            Limpar-Linha
+            $restam = @(Apps-Faltando $usuario | Where-Object { $_.Pacote -in $escolhidos.Pacote })
+
+            # 2ª tentativa: baixar da Loja. A própria Loja volta pelo "wsreset -i"; os outros, pelo winget.
+            if ($restam.Count) {
+                Write-Host "Precisa baixar: $($restam.Nome -join ', ')"
+                if (Confirmar-Internet '1 a 10 minutos') {
+                    Iniciar-Etapas $restam.Count
+                    foreach ($a in $restam) {
+                        Etapa "Baixando $($a.Nome)..."
+                        if ($a.Pacote -eq 'Microsoft.WindowsStore') {
+                            Executar-ComoUsuario $usuario 'Start-Process wsreset.exe -ArgumentList "-i"' 30 | Out-Null
+                            # Instala em segundo plano: espera aparecer.
+                            $limite = (Get-Date).AddMinutes(3)
+                            while ((Get-Date) -lt $limite) {
+                                Start-Sleep -Seconds 5
+                                try { if (-not @(Apps-Faltando $usuario | Where-Object Pacote -eq $a.Pacote).Count) { break } } catch {}
+                            }
+                        } elseif ($a.Pacote -eq 'Microsoft.DesktopAppInstaller') {
+                            # O winget faz parte deste app e não instala a si mesmo: abre a página dele na Loja.
+                            Executar-ComoUsuario $usuario "Start-Process 'ms-windows-store://pdp/?ProductId=$($a.Loja)'" 30 | Out-Null
+                            $paginaAberta = $true
+                        } else {
+                            $cmd = "& winget.exe install --id $($a.Loja) --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity --silent; exit `$LASTEXITCODE"
+                            Executar-ComoUsuario $usuario $cmd 300 | Out-Null
+                        }
+                    }
+                    Limpar-Linha
+                }
+            }
+            $restam = @(Apps-Faltando $usuario | Where-Object { $_.Pacote -in $escolhidos.Pacote })
+            $voltaram = @($escolhidos | Where-Object { $_.Pacote -notin $restam.Pacote })
+            if ($voltaram.Count) { Ok "Reinstalado(s): $($voltaram.Nome -join ', ')" }
+            if ($restam.Count) {
+                Aviso "Ainda faltando: $($restam.Nome -join ', ')"
+                if ($paginaAberta) { Write-Host 'A página do Instalador de Aplicativo foi aberta na Loja: clique em Instalar e depois rode esta opção de novo para os outros.' }
+                Write-Host 'Pode ser bloqueio da Loja pela empresa, ou o download ainda em andamento. Espere alguns minutos e confira,'
+                Write-Host 'ou procure o app pelo nome na Microsoft Store.'
+            }
+            Escrever-Log "Apps da Loja: $($voltaram.Count) reinstalado(s), $($restam.Count) ainda faltando ($($usuario.Nome))"
+        }
+    }
+}
+
+# Encerra processos do usuário pelo nome, sem tocar nos de outras pessoas conectadas.
+function Encerrar-ProcessosDoUsuario($usuario, [string[]]$executaveis) {
+    $filtro = ($executaveis | ForEach-Object { "Name = '$_'" }) -join ' OR '
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter $filtro -OperationTimeoutSec 20 -ErrorAction SilentlyContinue)) {
+        if ((Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $usuario.Sid) {
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Explorer-Aberto($usuario) {
+    @(Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'" -OperationTimeoutSec 20 -ErrorAction SilentlyContinue |
+        Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $usuario.Sid }).Count -gt 0
+}
+
+# Reinicia barra de tarefas, menu Iniciar e pesquisa do usuário. Devolve $true se o Explorer voltou.
+function Reiniciar-Explorer($usuario) {
+    Encerrar-ProcessosDoUsuario $usuario 'StartMenuExperienceHost.exe', 'ShellExperienceHost.exe', 'SearchHost.exe', 'SearchApp.exe', 'explorer.exe'
+    # O Windows reabre o Explorer sozinho; se não reabrir em 10 s, abre na sessão do usuário.
+    $limite = (Get-Date).AddSeconds(10)
+    do { Start-Sleep -Seconds 1 } until ((Explorer-Aberto $usuario) -or (Get-Date) -gt $limite)
+    if (-not (Explorer-Aberto $usuario)) {
+        Executar-ComoUsuario $usuario 'Start-Process explorer.exe' 30 | Out-Null
+        Start-Sleep -Seconds 3
+    }
+    return (Explorer-Aberto $usuario)
+}
+
+function Reparar-MenuIniciar {
+    Titulo 'Reparar o menu Iniciar'
+    $usuario = Usuario-ParaReparo
+    if (-not $usuario) { return }
+    Write-Host "Usuário: $($usuario.Nome). Comece pela opção 1 e só avance se não resolver."
+    Write-Host ''
+    Write-Host '  [1] Reiniciar menu Iniciar, pesquisa e barra de tarefas (menos de 1 minuto)'
+    Write-Host '  [2] Registrar de novo o menu Iniciar e a pesquisa (1 a 3 minutos)'
+    Write-Host '  [3] Voltar os itens fixados ao padrão, só no Windows 11 (menos de 1 minuto)'
+    Write-Host '  [0] Voltar'
+    $op = "$(Read-Host 'Escolha')".Trim()
+    if ($op -notin '1', '2', '3') { return }
+    if ($op -eq '3') {
+        if ([Environment]::OSVersion.Version.Build -lt 22000) { Aviso 'Esta opção é só para o Windows 11.'; return }
+        Aviso 'Os itens fixados no menu Iniciar voltam ao padrão. A lista atual é guardada, não apagada.'
+    }
+    Aviso 'A barra de tarefas some por alguns segundos e as janelas de pastas abertas são fechadas.'
+    if (-not (Confirmar 'Começar agora')) { return }
+
+    Iniciar-Etapas $(if ($op -eq '1') { 1 } else { 2 })
+    $linhas = @()
+    if ($op -eq '2') {
+        Etapa 'Registrando o menu Iniciar e a pesquisa...'
+        $r = Executar-ComRelatorio $usuario @'
+foreach ($n in 'Microsoft.Windows.StartMenuExperienceHost', 'Microsoft.Windows.ShellExperienceHost', 'Microsoft.Windows.Search', 'MicrosoftWindows.Client.CBS', 'MicrosoftWindows.Client.Core') {
+    foreach ($p in @(Get-AppxPackage -Name $n | Where-Object InstallLocation)) {
+        try { Add-AppxPackage -DisableDevelopmentMode -ForceTargetApplicationShutdown -Register "$($p.InstallLocation)\AppxManifest.xml" -ErrorAction Stop; Dizer "OK|$n" }
+        catch { Dizer "ERRO|$n|$(("$($_.Exception.Message)" -split "`n")[0].Trim())" }
+    }
+}
+Dizer 'FIM'
+'@ 180
+        $linhas = @($r.Linhas)
+    } elseif ($op -eq '3') {
+        Etapa 'Guardando a lista de itens fixados...'
+        # Renomeia como o próprio usuário. O menu Iniciar reabre sozinho e pode segurar o arquivo: tenta algumas vezes.
+        $r = Executar-ComRelatorio $usuario @'
+$pasta = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\LocalState'
+$arq = @('start2.bin', 'start.bin' | ForEach-Object { Join-Path $pasta $_ } | Where-Object { Test-Path -LiteralPath $_ })
+if (-not $arq.Count) { Dizer 'NADA'; exit 0 }
+$sessao = (Get-Process -Id $PID).SessionId
+foreach ($a in $arq) {
+    $novo = '{0}.antigo_{1:yyyyMMdd_HHmmss}' -f (Split-Path $a -Leaf), (Get-Date)
+    $feito = $false
+    foreach ($i in 1..10) {
+        Get-Process StartMenuExperienceHost -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sessao | Stop-Process -Force -ErrorAction SilentlyContinue
+        try { Rename-Item -LiteralPath $a -NewName $novo -ErrorAction Stop; $feito = $true; break } catch { Start-Sleep -Milliseconds 300 }
+    }
+    if ($feito) { Dizer "OK|$novo" } else { Dizer "ERRO|$(Split-Path $a -Leaf)|arquivo em uso" }
+}
+Dizer "PASTA|$pasta"
+'@ 60
+        $linhas = @($r.Linhas)
+    }
+    Etapa 'Reiniciando a barra de tarefas...'
+    $voltou = Reiniciar-Explorer $usuario
+    Limpar-Linha
+
+    $feitos = @($linhas -like 'OK|*')
+    $erros = @($linhas -like 'ERRO|*')
+    foreach ($e in $erros) { $c = $e.Split('|', 3); Erro "$($c[1]): $($c[2])" }
+    if ($op -ne '1' -and -not $linhas.Count) { Erro 'Não consegui rodar na sessão do usuário: só reiniciei a barra de tarefas.' }
+    elseif ($op -eq '2' -and 'FIM' -notin $linhas) { Aviso 'O registro não terminou a tempo: rode de novo.' }
+    elseif ($op -eq '3' -and 'NADA' -in $linhas) { Aviso 'Não havia lista de itens fixados para trocar.' }
+    elseif ($feitos.Count) {
+        Ok $(if ($op -eq '2') { "$($feitos.Count) componente(s) registrado(s) de novo." } else { 'Itens fixados voltaram ao padrão.' })
+        if ($op -eq '3') { Write-Host "Lista antiga guardada em: $(@($linhas -like 'PASTA|*' | ForEach-Object { $_.Split('|', 2)[1] }) -join '')" }
+    }
+    if ($voltou) { Ok 'Barra de tarefas reiniciada. Peça para testar o menu Iniciar.' }
+    else { Erro 'A barra de tarefas não voltou. Na tela da pessoa: Ctrl+Shift+Esc > Executar nova tarefa > explorer.exe' }
+    Write-Host $(switch ($op) {
+        '1' { 'Se continuar, use a opção 2.' }
+        default { 'Se continuar: reinicie o PC e rode o SFC e o DISM. Se for só com esta pessoa, use "Perfis de usuário" > Recriar perfil.' }
+    })
+    Escrever-Log "Menu Iniciar: opção $op para $($usuario.Nome) ($($feitos.Count) ok, $($erros.Count) com erro, explorer: $voltou)"
+}
+
 # ---------- Tela azul ----------
 
 # Códigos de tela azul mais comuns: nome técnico e causa provável (em ordem de frequência).
@@ -3531,7 +3955,7 @@ function Limpar-CacheTeams {
 function Protecao-Terceiros([string]$tipo, $sessao) {
     $alvo = @{}
     if ($sessao) { $alvo.CimSession = $sessao }
-    foreach ($a in @(Get-CimInstance @alvo -Namespace 'root\SecurityCenter2' -ClassName $tipo -ErrorAction SilentlyContinue)) {
+    foreach ($a in @(Get-CimInstance @alvo -Namespace 'root\SecurityCenter2' -ClassName $tipo -OperationTimeoutSec 20 -ErrorAction SilentlyContinue)) {
         if (-not $a.displayName -or $a.displayName -match '^(Windows|Microsoft) Defender') { continue }
         # productState: 0x1000 = ativo (0x0000 desligado, 0x2000 pausado, 0x3000 vencido); 0x10 = vacinas desatualizadas.
         $estado = [int64]$a.productState
@@ -3770,6 +4194,7 @@ function Checkup-Completo {
         @('Saúde do disco', ${function:Saude-Disco}),
         @('Eventos críticos', ${function:Eventos-Criticos}),
         @('Telas azuis', ${function:Analise-TelaAzul}),
+        @('WMI', ${function:Reparar-WMI}),
         @('Perfis de usuário', ${function:Perfis-Usuario}),
         @('Dispositivos com erro', ${function:Dispositivos-ComErro}),
         @('Drivers desconhecidos', ${function:Drivers-Desconhecidos}),
@@ -3820,6 +4245,9 @@ $grupos = [ordered]@{
         @('Corrigir registro do Windows (entradas quebradas)', ${function:Corrigir-Registro}, '1 a 3 minutos'),
         @('Criar ponto de restauração', ${function:Criar-PontoRestauracao}, '1 a 3 minutos'),
         @('Reiniciar serviços travados (impressão, Update, pesquisa)', ${function:Reiniciar-Servicos}, 'menos de 1 minuto'),
+        @('Reparar o menu Iniciar e a barra de tarefas', ${function:Reparar-MenuIniciar}, 'menos de 1 a 3 minutos, conforme a opção'),
+        @('Reparar ou reinstalar os apps da Loja (Calculadora, Fotos...)', ${function:Reinstalar-AppsLoja}, '2 a 15 minutos, conforme a opção'),
+        @('Reparar o WMI (inventário, antivírus ou Intune com erro)', ${function:Reparar-WMI}, 'menos de 1 minuto para testar; o reparo leva de 1 a 10 minutos'),
         @('Programas que abrem com o Windows', ${function:Programas-Inicializacao}, 'menos de 30 segundos'),
         @('Sincronizar data e hora', ${function:Sincronizar-Horario}, 'menos de 30 segundos')
     )

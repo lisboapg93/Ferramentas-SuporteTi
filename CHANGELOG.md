@@ -2,6 +2,14 @@
 
 Todas as mudanças do painel. Segue o [versionamento semântico](https://semver.org/lang/pt-BR/): `MAIOR.MENOR.CORREÇÃO`.
 
+## [3.4.0] - 2026-12-18
+
+### Adicionado
+- **Reparar o menu Iniciar e a barra de tarefas:** reinicia o menu, a pesquisa e a barra; registra os componentes de novo; no Windows 11, volta os itens fixados ao padrão, guardando a lista atual.
+- **Reparar ou reinstalar os apps da Loja:** limpa o cache da Loja, repara os apps do usuário sem apagar dados e reinstala apps do Windows que faltam (Loja, Calculadora, Fotos, Ferramenta de Captura...).
+- **Reparar o WMI:** testa o WMI e, se preciso, reinicia o serviço, repara o repositório ou, em último caso, zera. Faz cópia antes; zerar pede para digitar ZERAR e é bloqueado em servidores.
+- Check-up completo agora testa o WMI.
+
 ## [3.3.1] - 2026-12-18
 
 ### Corrigido
