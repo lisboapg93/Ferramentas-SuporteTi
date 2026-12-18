@@ -22,7 +22,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 #   CORREÇÃO (3.1.1): só correção de bug.  MENOR (3.2.0): opção nova ou melhoria.  MAIOR (4.0.0): mudança que quebra
 #   o uso anterior (ex.: formato de backup incompatível). Registre cada versão no CHANGELOG.md.
 #   Mantenha a VERSAO do "Recuperar Windows.cmd" igual a esta.
-$VersaoPainel = '3.4.0'
+$VersaoPainel = '3.5.0'
 
 # Ajuste aqui o endereço do SharePoint da sua empresa (usado no teste de conexão).
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
@@ -250,10 +250,17 @@ function Reparar-ArquivosWindows {
 
 function Reparar-ImagemWindows {
     Titulo 'Reparo da imagem do Windows (DISM)'
-    Aviso 'Não feche a janela. Depois, rode o SFC de novo.'
+    Write-Host 'O DISM conserta a imagem de onde o SFC tira as cópias boas. Por isso vem antes do SFC.'
+    Aviso 'Não feche a janela.'
     DISM /Online /Cleanup-Image /RestoreHealth
-    if ($LASTEXITCODE -ne 0) { Erro "O DISM falhou (código $LASTEXITCODE). Confira a internet e tente de novo." }
-    Escrever-Log "DISM RestoreHealth executado (código $LASTEXITCODE)"
+    $codigo = $LASTEXITCODE
+    Escrever-Log "DISM RestoreHealth executado (código $codigo)"
+    # 3010 = concluído, falta reiniciar.
+    if ($codigo -notin 0, 3010) { Erro "O DISM falhou (código $codigo). Confira a internet e tente de novo."; return }
+    if ($codigo -eq 3010) { Aviso 'O DISM terminou, mas pede para reiniciar. Reinicie o PC e depois rode o SFC.'; return }
+    Ok 'Imagem do Windows em ordem.'
+    Write-Host 'Próximo passo: o SFC, que usa essa imagem para reparar os arquivos do Windows (10 a 20 minutos).'
+    if (Confirmar 'Rodar o SFC agora?') { Reparar-ArquivosWindows }
 }
 
 function Verificar-Disco {
@@ -443,7 +450,7 @@ function Corrigir-Registro {
 
     if ($achados.Count -eq 0) {
         Ok 'Nenhuma entrada quebrada encontrada no registro.'
-        Write-Host 'Se o Windows está com erros de sistema, use as opções de SFC e DISM.'
+        Write-Host 'Se o Windows está com erros de sistema, use as opções de DISM e SFC, nessa ordem.'
         Escrever-Log 'Registro: nenhuma entrada quebrada'
         return
     }
@@ -2723,7 +2730,7 @@ function Reparar-WMI {
     Iniciar-Etapas 2
     Etapa 'Testando as consultas do WMI...'
     $servico = Get-Service Winmgmt -ErrorAction SilentlyContinue
-    if (-not $servico) { Erro 'O serviço do WMI (Winmgmt) não existe neste Windows: rode o SFC e o DISM.'; return }
+    if (-not $servico) { Erro 'O serviço do WMI (Winmgmt) não existe neste Windows: rode o DISM e depois o SFC.'; return }
     $falhas = @(Testar-WMI)
     Etapa 'Verificando o repositório...'
     $rep = Verificar-RepositorioWMI
@@ -2796,8 +2803,8 @@ function Reparar-WMI {
     if ($copia) { Write-Host "Cópia do repositório anterior: $copia" }
     if ($r.Codigo -ne 0) { Aviso 'O Windows não concluiu o reparo (costuma ser um serviço usando o WMI). Reinicie o PC e tente de novo logo ao entrar.' }
     elseif ($ok) { Write-Host 'Reinicie o PC para os programas voltarem a usar o WMI.' }
-    elseif ($op -eq '2') { Write-Host 'Reinicie o PC e teste. Se continuar: rode o SFC e o DISM e, por último, a opção 3.' }
-    else { Write-Host 'Reinicie o PC e rode o SFC e o DISM.' }
+    elseif ($op -eq '2') { Write-Host 'Reinicie o PC e teste. Se continuar: rode o DISM e depois o SFC e, por último, a opção 3.' }
+    else { Write-Host 'Reinicie o PC e rode o DISM e depois o SFC.' }
     Escrever-Log "WMI: $(if ($op -eq '2') { 'repositório reparado' } else { 'repositório zerado' }) (código $($r.Codigo), ok: $ok)"
 }
 
@@ -3064,7 +3071,7 @@ Dizer "PASTA|$pasta"
     else { Erro 'A barra de tarefas não voltou. Na tela da pessoa: Ctrl+Shift+Esc > Executar nova tarefa > explorer.exe' }
     Write-Host $(switch ($op) {
         '1' { 'Se continuar, use a opção 2.' }
-        default { 'Se continuar: reinicie o PC e rode o SFC e o DISM. Se for só com esta pessoa, use "Perfis de usuário" > Recriar perfil.' }
+        default { 'Se continuar: reinicie o PC e rode o DISM e depois o SFC. Se for só com esta pessoa, use "Perfis de usuário" > Recriar perfil.' }
     })
     Escrever-Log "Menu Iniciar: opção $op para $($usuario.Nome) ($($feitos.Count) ok, $($erros.Count) com erro, explorer: $voltou)"
 }
@@ -3093,7 +3100,7 @@ $CodigosTelaAzul = @{
     '0x000000C5' = @('DRIVER_CORRUPTED_EXPOOL', 'Driver com defeito.')
     '0x000000D1' = @('DRIVER_IRQL_NOT_LESS_OR_EQUAL', 'Driver com defeito (muito comum: rede/Wi-Fi, VPN, antivírus).')
     '0x000000E2' = @('MANUALLY_INITIATED_CRASH', 'Tela azul provocada de propósito (teclado ou ferramenta).')
-    '0x000000EF' = @('CRITICAL_PROCESS_DIED', 'Arquivos do Windows ou disco: rode SFC, DISM e chkdsk.')
+    '0x000000EF' = @('CRITICAL_PROCESS_DIED', 'Arquivos do Windows ou disco: rode DISM, SFC e chkdsk.')
     '0x000000F4' = @('CRITICAL_OBJECT_TERMINATION', 'Disco ou cabo com problema.')
     '0x000000FC' = @('ATTEMPTED_EXECUTE_OF_NOEXECUTE_MEMORY', 'Driver com defeito.')
     '0x00000101' = @('CLOCK_WATCHDOG_TIMEOUT', 'Processador ou BIOS: atualize a BIOS e desfaça overclock.')
@@ -3295,7 +3302,7 @@ function Analise-TelaAzul {
                 if ($r.Campos['PROCESS_NAME']) { Write-Host "  Programa em uso na hora: $($r.Campos['PROCESS_NAME'])" }
                 if ($r.Campos['FAILURE_BUCKET_ID']) { Write-Host "  Assinatura do erro: $($r.Campos['FAILURE_BUCKET_ID'])" }
                 if ($imagem -match '^(ntoskrnl|ntkrnlmp|ntkrnlpa|ntkrpamp|hal|ntfs|memory_corruption)\b') {
-                    Write-Host '  O culpado apontado é o próprio Windows: costuma ser memória RAM, disco ou outro driver. Rode SFC/DISM e teste a memória.'
+                    Write-Host '  O culpado apontado é o próprio Windows: costuma ser memória RAM, disco ou outro driver. Rode o DISM, o SFC e teste a memória.'
                 } else {
                     if ($imagem -match '\.sys$') { Write-Host "  Driver: $(Descrever-Driver $imagem)" }
                     Write-Host '  O que fazer: atualize esse driver/programa pelo site do fabricante do PC (ou volte a versão anterior no Gerenciador de Dispositivos).'
@@ -4234,22 +4241,35 @@ function Checkup-Completo {
 # em sequência (1, 2, 3...), então dá para incluir ou mover opções sem renumerar à mão.
 # Grupo com uma opção só precisa da vírgula na frente: @(, @('...', ...)).
 $grupos = [ordered]@{
-    'MANUTENÇÃO DO SISTEMA' = @(
+    'DIAGNÓSTICO' = @(
+        @('Check-up completo (relatório para o chamado)', ${function:Checkup-Completo}, '1 a 2 minutos'),
+        @('Diagnóstico de lentidão (por que o PC está lento?)', ${function:Diagnostico-Lentidao}, 'cerca de 30 segundos'),
+        @('Eventos críticos recentes (tela azul, desligamentos...)', ${function:Eventos-Criticos}, '30 segundos a 2 minutos'),
+        @('Análise de tela azul (descobre o driver culpado)', ${function:Analise-TelaAzul}, 'menos de 30 segundos; a análise do driver leva de 1 a 5 minutos'),
+        @('Monitor de recursos e processos', ${function:Monitor-Recursos}, 'menos de 10 segundos'),
+        @('Informações do sistema', ${function:Info-Sistema}, 'menos de 10 segundos'),
+        @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador}, '10 a 30 segundos'),
+        @('Câmera, microfone e som (reuniões)', ${function:Audio-Camera}, 'menos de 10 segundos'),
+        @('Saúde da bateria (notebook)', ${function:Saude-Bateria}, 'menos de 10 segundos')
+    )
+    'LIMPEZA E DISCO' = @(
         @('Limpeza de arquivos temporários', ${function:Limpar-Temporarios}, '1 a 5 minutos'),
         @('Limpeza de disco avançada', ${function:Limpeza-Avancada}, '5 a 30 minutos'),
         @('O que mais ocupa espaço no disco (maiores pastas)', ${function:Maiores-Pastas}, '1 a 5 minutos'),
-        @('Verificar e reparar arquivos do Windows (SFC)', ${function:Reparar-ArquivosWindows}, '10 a 20 minutos'),
-        @('Reparar a imagem do Windows (DISM)', ${function:Reparar-ImagemWindows}, '15 a 30 minutos', $true),
-        @('Verificar o disco C:', ${function:Verificar-Disco}, '5 a 15 minutos'),
         @('Saúde do disco (HD/SSD)', ${function:Saude-Disco}, 'menos de 30 segundos'),
-        @('Corrigir registro do Windows (entradas quebradas)', ${function:Corrigir-Registro}, '1 a 3 minutos'),
+        @('Verificar o disco C:', ${function:Verificar-Disco}, '5 a 15 minutos')
+    )
+    'REPARO DO WINDOWS' = @(
         @('Criar ponto de restauração', ${function:Criar-PontoRestauracao}, '1 a 3 minutos'),
-        @('Reiniciar serviços travados (impressão, Update, pesquisa)', ${function:Reiniciar-Servicos}, 'menos de 1 minuto'),
+        @('Reparar a imagem do Windows (DISM): rode antes do SFC', ${function:Reparar-ImagemWindows}, '15 a 30 minutos', $true),
+        @('Verificar e reparar arquivos do Windows (SFC): rode depois do DISM', ${function:Reparar-ArquivosWindows}, '10 a 20 minutos'),
         @('Reparar o menu Iniciar e a barra de tarefas', ${function:Reparar-MenuIniciar}, 'menos de 1 a 3 minutos, conforme a opção'),
         @('Reparar ou reinstalar os apps da Loja (Calculadora, Fotos...)', ${function:Reinstalar-AppsLoja}, '2 a 15 minutos, conforme a opção'),
-        @('Reparar o WMI (inventário, antivírus ou Intune com erro)', ${function:Reparar-WMI}, 'menos de 1 minuto para testar; o reparo leva de 1 a 10 minutos'),
+        @('Reiniciar serviços travados (impressão, Update, pesquisa)', ${function:Reiniciar-Servicos}, 'menos de 1 minuto'),
         @('Programas que abrem com o Windows', ${function:Programas-Inicializacao}, 'menos de 30 segundos'),
-        @('Sincronizar data e hora', ${function:Sincronizar-Horario}, 'menos de 30 segundos')
+        @('Sincronizar data e hora', ${function:Sincronizar-Horario}, 'menos de 30 segundos'),
+        @('Corrigir registro do Windows (entradas quebradas)', ${function:Corrigir-Registro}, '1 a 3 minutos'),
+        @('Reparar o WMI (inventário, antivírus ou Intune com erro)', ${function:Reparar-WMI}, 'menos de 1 minuto para testar; o reparo leva de 1 a 10 minutos')
     )
     'REDE E INTERNET' = @(
         @('Reset de rede (IP, Winsock e DNS)', ${function:Reset-Rede}, 'cerca de 1 minuto (e depois reiniciar o PC)'),
@@ -4262,17 +4282,6 @@ $grupos = [ordered]@{
     'IMPRESSÃO' = @(
         @('Limpar fila de impressão travada', ${function:Limpar-FilaImpressao}, 'menos de 1 minuto'),
         @('Listar impressoras', ${function:Listar-Impressoras}, 'menos de 10 segundos')
-    )
-    'DIAGNÓSTICO' = @(
-        @('Informações do sistema', ${function:Info-Sistema}, 'menos de 10 segundos'),
-        @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador}, '10 a 30 segundos'),
-        @('Monitor de recursos e processos', ${function:Monitor-Recursos}, 'menos de 10 segundos'),
-        @('Eventos críticos recentes (tela azul, desligamentos...)', ${function:Eventos-Criticos}, '30 segundos a 2 minutos'),
-        @('Diagnóstico de lentidão (por que o PC está lento?)', ${function:Diagnostico-Lentidao}, 'cerca de 30 segundos'),
-        @('Câmera, microfone e som (reuniões)', ${function:Audio-Camera}, 'menos de 10 segundos'),
-        @('Saúde da bateria (notebook)', ${function:Saude-Bateria}, 'menos de 10 segundos'),
-        @('Análise de tela azul (descobre o driver culpado)', ${function:Analise-TelaAzul}, 'menos de 30 segundos; a análise do driver leva de 1 a 5 minutos'),
-        @('Check-up completo (relatório para o chamado)', ${function:Checkup-Completo}, '1 a 2 minutos')
     )
     'DRIVERS E ATUALIZAÇÕES' = @(
         @('Dispositivos com erro', ${function:Dispositivos-ComErro}, 'menos de 10 segundos'),

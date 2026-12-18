@@ -2,6 +2,15 @@
 
 Todas as mudanças do painel. Segue o [versionamento semântico](https://semver.org/lang/pt-BR/): `MAIOR.MENOR.CORREÇÃO`.
 
+## [3.5.0] - 2026-12-18
+
+### Alterado
+- **Menu reorganizado** (os números das opções mudaram): Diagnóstico vem primeiro, com o check-up completo e o diagnóstico de lentidão no topo. A Manutenção foi dividida em **Limpeza e disco** e **Reparo do Windows**.
+- **DISM antes do SFC** no menu, nas dicas e no guia: o DISM conserta a imagem de onde o SFC tira as cópias boas. Ao terminar, o DISM oferece rodar o SFC em seguida.
+
+### Corrigido
+- DISM que termina pedindo para reiniciar (código 3010) não aparece mais como falha.
+
 ## [3.4.0] - 2026-12-18
 
 ### Adicionado

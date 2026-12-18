@@ -9,7 +9,7 @@ rem  Textos sem acento de proposito: a tela de recuperacao nao mostra acentos.
 rem  Mantenha VERSAO igual a $VersaoPainel do PainelTI.ps1.
 rem ======================================================================
 setlocal EnableExtensions EnableDelayedExpansion
-set "VERSAO=3.4.0"
+set "VERSAO=3.5.0"
 title Recuperacao do Windows - Painel TI %VERSAO%
 set "AQUI=%~dp0"
 set "LOG=%AQUI%recuperacao.log"
@@ -58,7 +58,7 @@ echo  [ 9] Ligar ou desligar o modo de seguranca
 echo.
 echo  --- REPAROS ---
 echo  [10] Verificar e corrigir o disco - chkdsk
-echo  [11] Reparar arquivos do Windows - SFC
+echo  [11] Reparar arquivos do Windows - SFC, nao precisa de pendrive
 echo  [12] Reparar a imagem do Windows - DISM com pendrive de instalacao
 echo.
 echo  [13] Abrir o Bloco de Notas - para ver e copiar arquivos

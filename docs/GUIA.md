@@ -23,11 +23,11 @@ As ações agem no **usuário logado no PC**, mesmo que a TI abra o painel com a
 | Sem internet | Testes de conectividade → Limpar cache de DNS → Reset de rede |
 | Wi-Fi fraco ou caindo | Diagnóstico de Wi-Fi → Atualizar drivers |
 | Impressora não imprime | Limpar fila de impressão → Listar impressoras |
-| Windows com erros ou travando | Eventos críticos → SFC → DISM → SFC de novo |
+| Windows com erros ou travando | Eventos críticos → DISM → SFC |
 | Tela azul | Análise de tela azul (aponta o driver culpado) → Saúde do disco → Dispositivos com erro |
 | Desliga ou reinicia sozinho, sem tela azul | Eventos críticos → Saúde da bateria |
 | "Você entrou com um perfil temporário" | Perfis de usuário → Corrigir perfil temporário |
-| Menu Iniciar, pesquisa ou barra de tarefas não funciona | Reparar o menu Iniciar e a barra de tarefas (opções 1 e 2) → SFC → DISM |
+| Menu Iniciar, pesquisa ou barra de tarefas não funciona | Reparar o menu Iniciar e a barra de tarefas (opções 1 e 2) → DISM → SFC |
 | Calculadora, Fotos ou outro app do Windows sumiu ou não abre | Reparar ou reinstalar os apps da Loja |
 | Microsoft Store não abre ou não baixa | Reparar ou reinstalar os apps da Loja (limpar o cache) |
 | Inventário, antivírus ou Intune com erro de WMI | Reparar o WMI |
@@ -57,10 +57,11 @@ $SharePointEmpresa = 'suaempresa.sharepoint.com'
 
 | Grupo | O que faz |
 |---|---|
-| Manutenção | Limpezas, maiores pastas do disco, SFC, DISM, chkdsk, saúde do disco, corrigir registro, ponto de restauração, serviços travados, **menu Iniciar**, **apps da Loja**, **WMI**, programas de inicialização, data e hora |
+| Diagnóstico | **Check-up completo**, **lentidão**, eventos críticos, **tela azul**, processos, informações e ficha do PC, câmera/microfone/som e bateria |
+| Limpeza e disco | Limpezas, maiores pastas do disco, saúde do disco, chkdsk |
+| Reparo do Windows | Ponto de restauração, DISM, SFC, **menu Iniciar**, **apps da Loja**, serviços travados, programas de inicialização, data e hora, corrigir registro, **WMI** |
 | Rede | Reset de rede, informações, teste de conexão (roteador, internet, Microsoft 365, Teams), **Wi-Fi**, limpar DNS |
 | Impressão | Destravar a fila e listar impressoras |
-| Diagnóstico | Informações e ficha do PC, processos, eventos críticos, **lentidão**, câmera/microfone/som, bateria, **tela azul** e **check-up completo** |
 | Drivers e atualizações | Dispositivos com erro, **drivers desconhecidos**, atualizar, backup e restauração, Windows Update, programas (winget) |
 | Dados do usuário | Backup e restauração de pastas, favoritos, assinaturas, Wi-Fi e impressoras |
 | Microsoft 365 | Vínculo com Entra ID, sincronizar Intune, cache do Teams, **login travado**, **reparar Office/Outlook** |
@@ -136,7 +137,7 @@ Ao abrir, o painel instala a ferramenta de emergência em `C:\PainelTI\RECUPERAR
 | Parou de iniciar depois de uma atualização | Remover atualização recente |
 | Tela azul depois de instalar um driver | Remover driver instalado recentemente |
 | Não sabe a causa | Voltar para um ponto de restauração, ou modo de segurança |
-| Arquivos corrompidos | chkdsk, SFC e DISM (o DISM precisa do pendrive de instalação do Windows) |
+| Arquivos corrompidos | chkdsk → SFC. Se não resolver e você tiver o pendrive de instalação do Windows: DISM → SFC de novo |
 
 Guarde também a pasta do painel no pendrive da TI e rode `Recuperar Windows.cmd` de lá se o disco estiver danificado ou com BitLocker sem a chave. O que for feito fica em `C:\PainelTI\recuperacao.log`.
 
@@ -151,14 +152,14 @@ Guarde também a pasta do painel no pendrive da TI e rode `Recuperar Windows.cmd
 - **Atualizar todos os programas** pode fechar programas abertos.
 - **Corrigir registro** só remove o que aponta, com certeza, para arquivo inexistente. Antes, faz ponto de restauração e backup `.reg`.
 - **Zerar o WMI** é o último recurso: antivírus e programas de gerenciamento da empresa podem precisar ser reparados depois.
-- **SFC, DISM e atualização de drivers** podem levar vários minutos: não feche a janela.
+- **DISM, SFC e atualização de drivers** podem levar vários minutos: não feche a janela.
 
 ## Glossário
 
 | Termo | O que é |
 |---|---|
-| SFC | Verifica e repara arquivos do Windows corrompidos. |
-| DISM | Repara a "imagem" do Windows, de onde o SFC tira as cópias boas. Use quando o SFC não resolver. |
+| SFC | Verifica e repara arquivos do Windows corrompidos. Rode depois do DISM; sem internet, pode rodar sozinho. |
+| DISM | Repara a "imagem" do Windows, de onde o SFC tira as cópias boas. Rode antes do SFC; precisa de internet. |
 | chkdsk | Verifica erros no sistema de arquivos do disco. |
 | Winsock / TCP/IP | Configurações de rede do Windows que o reset de rede volta ao padrão. |
 | Spooler | Serviço que gerencia a fila de impressão. |

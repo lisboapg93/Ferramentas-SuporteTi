@@ -15,7 +15,7 @@ Log, relatórios e backups ficam em `C:\ProgramData\PainelTI\`.
 ## O que ele faz
 
 - **Diagnóstico:** por que o PC está lento, tela azul, saúde do disco e da bateria, Wi-Fi, câmera e microfone, e um check-up completo com relatório.
-- **Manutenção:** limpeza de disco, reparo do Windows (SFC, DISM e chkdsk), serviços travados, menu Iniciar, apps da Loja, WMI, ponto de restauração.
+- **Limpeza e reparo:** limpeza de disco, reparo do Windows (DISM, SFC e chkdsk), serviços travados, menu Iniciar, apps da Loja, WMI, ponto de restauração.
 - **Rede e impressão:** testes de conexão, reset de rede, fila de impressão travada.
 - **Drivers e programas:** drivers desconhecidos, atualização, backup e restauração.
 - **Microsoft 365:** login travado do Office e do Teams, reparo do Office e do Outlook.
@@ -31,9 +31,9 @@ Log, relatórios e backups ficam em `C:\ProgramData\PainelTI\`.
 | Disco cheio | O que mais ocupa espaço no disco → Limpeza de temporários → Limpeza de disco avançada |
 | Sem internet | Testes de conectividade → Limpar cache de DNS → Reset de rede |
 | Impressora não imprime | Limpar fila de impressão → Listar impressoras |
-| Windows com erros ou travando | Eventos críticos → SFC → DISM → SFC de novo |
+| Windows com erros ou travando | Eventos críticos → DISM → SFC |
 | Tela azul | Análise de tela azul (aponta o driver culpado) → Saúde do disco → Dispositivos com erro |
-| Menu Iniciar não abre | Reparar o menu Iniciar e a barra de tarefas → SFC → DISM |
+| Menu Iniciar não abre | Reparar o menu Iniciar e a barra de tarefas → DISM → SFC |
 | Vai formatar ou trocar de PC | Veja o [passo a passo](docs/GUIA.md#formatar-ou-trocar-de-pc) |
 | Windows não inicia | Veja a [ferramenta de emergência](docs/GUIA.md#windows-não-inicia-ferramenta-de-emergência) |
 
