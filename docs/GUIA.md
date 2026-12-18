@@ -47,7 +47,7 @@ As ações agem no **usuário logado no PC**, mesmo que a TI abra o painel com a
 
 ## Configurar para a sua empresa
 
-Antes de distribuir, troque o SharePoint no início do `PainelTI.ps1` (usado no teste de conexão):
+Antes de distribuir, troque o SharePoint no início do `Arquivos/PainelTI.ps1` (usado no teste de conexão):
 
 ```powershell
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
@@ -88,7 +88,7 @@ Tarefas longas mostram uma barra com o tempo restante aproximado: `[████
 - **Tela azul:** lista as telas azuis dos últimos 90 dias com a causa provável de cada código. Com o depurador da Microsoft (o painel instala se precisar), aponta o **driver culpado**, o fabricante e a versão. Copia os relatórios `.dmp` num `.zip` para o chamado.
 - **Perfis de usuário:** mostra perfis temporários e corrompidos; corrige o "perfil temporário" pelo registro (com backup), recria um perfil corrompido **sem perder arquivos** (a pasta antiga é renomeada) e depois copia Área de Trabalho, Documentos, favoritos e assinaturas para o perfil novo. Apaga perfis sem uso há mais de 90 dias (pede para digitar APAGAR).
 - **Contas locais:** ativa/desativa, redefine senha, desbloqueia e põe ou tira do grupo Administradores (aceita contas do domínio e do Entra ID). Nunca tira o próprio admin nem o último administrador.
-- **Inventário de vários PCs:** a partir de uma lista digitada, de um `computadores.txt` ou do domínio, coleta pela rede (sem alterar nada) usuário, Windows, disco livre, memória, modelo e série, última atualização, BitLocker, Defender e reinício pendente. Gera um relatório `.html` (PCs com problema em amarelo) e um `.csv` para o Excel em `C:\ProgramData\PainelTI\Gestao`. Precisa de conta admin nos PCs e acesso remoto (WinRM ou WMI) liberado.
+- **Inventário de vários PCs:** a partir de uma lista digitada, de um `computadores.txt` (ao lado do `Abrir Painel TI.bat`) ou do domínio, coleta pela rede (sem alterar nada) usuário, Windows, disco livre, memória, modelo e série, última atualização, BitLocker, Defender e reinício pendente. Gera um relatório `.html` (PCs com problema em amarelo) e um `.csv` para o Excel em `C:\ProgramData\PainelTI\Gestao`. Precisa de conta admin nos PCs e acesso remoto (WinRM ou WMI) liberado.
 - **BitLocker:** mostra se o disco está criptografado e se a chave de recuperação está no Entra ID. Permite ver a chave, enviá-la ao Entra ID e suspender a proteção para atualizar a BIOS.
 
 Exemplo do diagnóstico de lentidão:
@@ -139,7 +139,7 @@ Ao abrir, o painel instala a ferramenta de emergência em `C:\PainelTI\RECUPERAR
 | Não sabe a causa | Voltar para um ponto de restauração, ou modo de segurança |
 | Arquivos corrompidos | chkdsk → SFC. Se não resolver e você tiver o pendrive de instalação do Windows: DISM → SFC de novo |
 
-Guarde também a pasta do painel no pendrive da TI e rode `Recuperar Windows.cmd` de lá se o disco estiver danificado ou com BitLocker sem a chave. O que for feito fica em `C:\PainelTI\recuperacao.log`.
+Guarde também a pasta do painel no pendrive da TI e rode `Arquivos\Recuperar Windows.cmd` de lá se o disco estiver danificado ou com BitLocker sem a chave. O que for feito fica no `recuperacao.log`, na mesma pasta da ferramenta (`C:\PainelTI` ou a pasta `Arquivos` do pendrive).
 
 ## Cuidados
 
@@ -175,11 +175,12 @@ Guarde também a pasta do painel no pendrive da TI e rode `Recuperar Windows.cmd
 
 ## Para quem mantém
 
-- **Versionamento semântico** (`MAIOR.MENOR.CORREÇÃO`), em `$VersaoPainel` no início do `PainelTI.ps1` (aparece no menu, no log e no check-up):
+- **Versionamento semântico** (`MAIOR.MENOR.CORREÇÃO`), em `$VersaoPainel` no início do `Arquivos/PainelTI.ps1` (aparece no menu, no log e no check-up):
   - **CORREÇÃO** (3.1.**1**): só conserto de bug.
   - **MENOR** (3.**2**.0): opção nova ou melhoria que não muda o uso.
   - **MAIOR** (**4**.0.0): mudança que quebra o uso anterior (ex.: backups antigos deixam de ser lidos).
 - Cada versão é registrada no [CHANGELOG.md](../CHANGELOG.md) e marcada no git com a tag `vX.Y.Z`. Ao enviar a tag, o GitHub publica sozinho o release com o `SuporteTi.zip` (`.github/workflows/release.yml`); ele recusa se a versão dos arquivos não bater com a da tag.
 - Os números do menu são gerados em sequência. Para incluir uma opção, adicione-a no grupo certo em `$grupos`: a numeração se ajusta sozinha.
 - Mantenha a `VERSAO` do `Recuperar Windows.cmd` igual à `$VersaoPainel`. O `.cmd` não tem acentos de propósito: a tela de recuperação não mostra acentos direito.
+- O ZIP leva só o `Abrir Painel TI.bat` e a pasta `Arquivos`. Documentação e licença ficam no GitHub (o texto da licença também está no início do `PainelTI.ps1`).
 - O `.bat` lê o script como texto. Assim, funciona com política que bloqueia `.ps1` e com qualquer nome de pasta.

@@ -7,7 +7,7 @@ Menu em PowerShell com as soluções mais comuns do suporte para Windows 10 e 11
 ## Como usar
 
 1. Baixe o ZIP, clique em **Extrair tudo** e deixe a pasta no PC ou num pendrive (não abra de dentro do ZIP nem direto da rede).
-2. Dê dois cliques em **`Abrir Painel TI.bat`** e aceite a permissão de administrador.
+2. Dê dois cliques em **`Abrir Painel TI.bat`** e aceite a permissão de administrador. A pasta `Arquivos` precisa ficar ao lado dele.
 3. Escolha a opção pelo número. O painel mostra o tempo estimado e só começa depois que você confirmar.
 
 Log, relatórios e backups ficam em `C:\ProgramData\PainelTI\`.

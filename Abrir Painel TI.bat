@@ -1,9 +1,9 @@
 @echo off
 rem Abre o Painel de Suporte da TI como administrador.
-rem O PainelTI.ps1 precisa estar na mesma pasta deste arquivo.
-set "PAINEL=%~dp0PainelTI.ps1"
+rem O painel fica na pasta Arquivos, ao lado deste arquivo.
+set "PAINEL=%~dp0Arquivos\PainelTI.ps1"
 if not exist "%PAINEL%" (
-  echo Nao achei o PainelTI.ps1 nesta pasta. Extraia o .zip inteiro antes de abrir.
+  echo Nao achei o painel na pasta Arquivos. Extraia o .zip inteiro antes de abrir.
   pause
   exit /b 1
 )

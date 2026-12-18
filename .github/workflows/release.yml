@@ -38,16 +38,19 @@ jobs:
           VERSAO="${TAG#v}"
           mkdir saida
           # A versão escrita no painel e na ferramenta de emergência tem que ser a da tag.
-          git show "$TAG:PainelTI.ps1" > saida/painel.txt
-          git show "$TAG:Recuperar Windows.cmd" > saida/recuperar.txt
+          # Até a 3.5.0 os arquivos ficavam na raiz; depois, na pasta Arquivos.
+          DIR=''; if git cat-file -e "$TAG:Arquivos/PainelTI.ps1" 2>/dev/null; then DIR='Arquivos/'; fi
+          git show "$TAG:${DIR}PainelTI.ps1" > saida/painel.txt
+          git show "$TAG:${DIR}Recuperar Windows.cmd" > saida/recuperar.txt
           grep -qF "\$VersaoPainel = '$VERSAO'" saida/painel.txt || { echo "::error::PainelTI.ps1 não está na versão $VERSAO"; exit 1; }
           grep -qF "VERSAO=$VERSAO\"" saida/recuperar.txt || { echo "::error::Recuperar Windows.cmd não está na versão $VERSAO"; exit 1; }
+          # Só o que o painel usa; a documentação fica no GitHub.
           # Arquivos na raiz do ZIP: o "Extrair tudo" do Windows cria uma pasta só, SuporteTi.
-          git archive --format=zip -o saida/SuporteTi.zip "$TAG" -- . ':(exclude).github'
+          git archive --format=zip -o saida/SuporteTi.zip "$TAG" -- . ':(exclude).github' ':(exclude)docs' ':(exclude)*.md' ':(exclude)LICENSE'
           # Notas = seção desta versão no CHANGELOG.
           git show "$TAG:CHANGELOG.md" > saida/changelog.txt
           awk -v v="$VERSAO" 'index($0, "## [" v "]") == 1 { s = 1; next } /^## \[/ { s = 0 } s' saida/changelog.txt > saida/notas.md
-          printf '\n---\n**Como usar:** baixe o `SuporteTi.zip`, extraia a pasta e abra o `Abrir Painel TI.bat`.\n' >> saida/notas.md
+          printf '\n---\n**Como usar:** baixe o `SuporteTi.zip`, extraia a pasta e abra o `Abrir Painel TI.bat`. Dúvidas: [guia completo](https://github.com/%s/blob/main/docs/GUIA.md).\n' "$GITHUB_REPOSITORY" >> saida/notas.md
 
       - name: Publicar
         run: |

@@ -7,6 +7,30 @@
   no perfil de QUEM ESTÁ LOGADO na máquina (detectado abaixo), não no do admin.
 
   Registro de tudo o que foi feito: C:\ProgramData\PainelTI\painel.log
+
+  Projeto e guia completo: https://github.com/lisboapg93/Ferramentas-SuporteTi
+  ----------------------------------------
+  MIT License
+
+  Copyright (c) 2026 Pedro Lisboa
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
 #>
 
 #Requires -Version 5.1
@@ -22,7 +46,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 #   CORREÇÃO (3.1.1): só correção de bug.  MENOR (3.2.0): opção nova ou melhoria.  MAIOR (4.0.0): mudança que quebra
 #   o uso anterior (ex.: formato de backup incompatível). Registre cada versão no CHANGELOG.md.
 #   Mantenha a VERSAO do "Recuperar Windows.cmd" igual a esta.
-$VersaoPainel = '3.5.0'
+$VersaoPainel = '3.5.1'
 
 # Ajuste aqui o endereço do SharePoint da sua empresa (usado no teste de conexão).
 $SharePointEmpresa = 'suaempresa.sharepoint.com'
@@ -2630,7 +2654,7 @@ function Ferramenta-Emergencia {
     $ok = Instalar-Emergencia
     if ($ok) { Ok "Instalada neste PC: $ArquivoEmergencia" }
     elseif (Origem-Emergencia) { Erro 'Não consegui copiar a ferramenta para este PC (veja o registro de ações).' }
-    else { Erro 'Arquivo "Recuperar Windows.cmd" não encontrado ao lado do PainelTI.ps1: copie a pasta completa do painel.' }
+    else { Erro 'Arquivo "Recuperar Windows.cmd" não encontrado na pasta Arquivos: copie a pasta completa do painel.' }
     Write-Host ''
     Write-Host 'Como usar quando o Windows não iniciar:' -ForegroundColor DarkCyan
     Write-Host '  1. Tela azul "Escolha uma opção" > Solucionar problemas > Opções avançadas > Prompt de Comando.'
@@ -3732,7 +3756,14 @@ function Escolher-PCs {
     switch ("$(Read-Host 'De onde vem a lista? (Enter volta)')".Trim()) {
         '1' { return @(("$(Read-Host 'Nomes separados por vírgula')" -split '[,; ]+') | Where-Object { $_ }) }
         '2' {
-            $padrao = if ($global:PainelArquivo) { Join-Path (Split-Path $global:PainelArquivo) 'computadores.txt' } else { '' }
+            # Ao lado do "Abrir Painel TI.bat" (pasta de cima) ou, se já existir, ao lado do PainelTI.ps1.
+            $padrao = ''
+            if ($global:PainelArquivo) {
+                $pasta = Split-Path $global:PainelArquivo
+                $padrao = Join-Path $pasta 'computadores.txt'
+                $acima = Split-Path $pasta
+                if ($acima -and -not (Test-Path -LiteralPath $padrao)) { $padrao = Join-Path $acima 'computadores.txt' }
+            }
             $arq = "$(Read-Host "Caminho do arquivo (Enter = $padrao)")".Trim().Trim('"')
             if (-not $arq) { $arq = $padrao }
             if (-not ($arq -and (Test-Path -LiteralPath $arq))) { Erro 'Arquivo não encontrado.'; return @() }

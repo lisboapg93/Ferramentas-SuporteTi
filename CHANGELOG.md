@@ -2,6 +2,12 @@
 
 Todas as mudanças do painel. Segue o [versionamento semântico](https://semver.org/lang/pt-BR/): `MAIOR.MENOR.CORREÇÃO`.
 
+## [3.5.1] - 2026-12-18
+
+### Alterado
+- **Download mais enxuto:** o ZIP agora traz só o `Abrir Painel TI.bat` e a pasta `Arquivos`. O guia e o histórico de versões ficam no GitHub.
+- Para atualizar, apague a pasta antiga e extraia a nova. Se você usa o `computadores.txt`, guarde-o e coloque ao lado do `Abrir Painel TI.bat` ou dentro de `Arquivos`.
+
 ## [3.5.0] - 2026-12-18
 
 ### Alterado
